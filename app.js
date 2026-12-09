@@ -3376,18 +3376,13 @@
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
-        const parsed = JSON.parse(String(reader.result));
-        if (!parsed || !Array.isArray(parsed.transactions)) throw new Error('Invalid');
-        state = normalizeState(parsed);
-        saveState();
-        ui.selectedCycle = getTodayCycleYM();
-        ui.dashCycle = ui.selectedCycle;
-        showToast('備份還原成功！');
-        renderAll();
+        const text = String(reader.result || '').trim();
+        const decoded = await decodeTransferCode(text);
+        applyImportedState(decoded.stateObj, true);
       } catch (err) {
-        showToast('還原失敗：無效的 JSON 備份檔', 'over');
+        showToast(`還原失敗：${err.message || '無效的 JSON 備份檔'}`, 'over');
       }
     };
     reader.readAsText(file);
@@ -3405,14 +3400,18 @@
     try {
       const ta = document.createElement('textarea');
       ta.value = text;
+      ta.setAttribute('readonly', '');
       ta.style.position = 'fixed';
-      ta.style.opacity = '0';
+      ta.style.top = '0';
+      ta.style.left = '0';
+      ta.style.opacity = '0.01';
       document.body.appendChild(ta);
       ta.focus();
       ta.select();
+      ta.setSelectionRange(0, text.length);
       const ok = document.execCommand('copy');
       ta.remove();
-      return ok;
+      return Boolean(ok);
     } catch {
       return false;
     }
@@ -3460,38 +3459,61 @@
   }
 
   async function decodeTransferCode(rawInput) {
-    let s = String(rawInput || '').trim();
-    const hashIdx = s.indexOf('#import=');
-    if (hashIdx >= 0) s = s.slice(hashIdx + 8).trim();
-    else if (s.startsWith('import=')) s = s.slice(7).trim();
-    try { s = decodeURIComponent(s); } catch {}
-    s = s.replace(/\s+/g, '');
+    let raw = String(rawInput || '').trim();
+    if (!raw) throw new Error('輸入內容是空的');
+
+    // Sanitize invisible chars and iOS Smart Punctuation (em-dash / en-dash)
+    let cleaned = raw
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\u2014/g, '--')
+      .replace(/\u2013/g, '-');
+
+    const hashIdx = cleaned.indexOf('#import=');
+    if (hashIdx >= 0) cleaned = cleaned.slice(hashIdx + 8).trim();
+    else if (cleaned.startsWith('import=')) cleaned = cleaned.slice(7).trim();
+    try { cleaned = decodeURIComponent(cleaned); } catch {}
 
     let parsed = null;
-    let normalizedCode = s;
-    if (s.startsWith('YAP1:')) {
-      const b64url = s.slice(5);
-      const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64url.length % 4)) % 4);
-      const binStr = atob(b64);
-      const bytes = new Uint8Array(binStr.length);
-      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-      if (typeof DecompressionStream === 'undefined') {
-        throw new Error('瀏覽器版本較舊，請改用「設定 → 還原 JSON 備份檔」匯入');
-      }
-      const ds = new DecompressionStream('gzip');
-      const stream = new Blob([bytes]).stream().pipeThrough(ds);
-      const jsonText = await new Response(stream).text();
-      const obj = JSON.parse(jsonText);
-      parsed = obj && obj.v === 1 && Array.isArray(obj.tx) ? expandCompactPayload(obj) : obj;
-    } else if (s.startsWith('{')) {
-      parsed = JSON.parse(String(rawInput).trim());
-      normalizedCode = '';
+    let normalizedCode = '';
+
+    // 1. Check raw JSON first
+    if (cleaned.trimStart().startsWith('{')) {
+      parsed = JSON.parse(cleaned.trim());
     } else {
-      throw new Error('格式無效：請確認匯入碼以 YAP1: 開頭，或為完整 JSON 備份');
+      // 2. Extract YAP1:... even if surrounded by spaces/newlines/extra text
+      const noWs = cleaned.replace(/\s+/g, '');
+      const match = noWs.match(/YAP1:[A-Za-z0-9_-]+/);
+      if (!match) {
+        const preview = cleaned.slice(0, 36);
+        throw new Error(`搵唔到 YAP1: 匯入碼或 JSON（目前貼咗 ${cleaned.length} 字元，開頭係「${preview}」）`);
+      }
+      normalizedCode = match[0];
+      const b64url = normalizedCode.slice(5);
+      const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64url.length % 4)) % 4);
+      let bytes;
+      try {
+        const binStr = atob(b64);
+        bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+      } catch {
+        throw new Error(`匯入碼可能未複製完整（共 ${normalizedCode.length} 字元）`);
+      }
+      if (typeof DecompressionStream === 'undefined') {
+        throw new Error('iOS 版本較舊，請改用下方「📁 選擇 JSON 備份檔」匯入');
+      }
+      try {
+        const ds = new DecompressionStream('gzip');
+        const stream = new Blob([bytes]).stream().pipeThrough(ds);
+        const jsonText = await new Response(stream).text();
+        const obj = JSON.parse(jsonText);
+        parsed = obj && obj.v === 1 && Array.isArray(obj.tx) ? expandCompactPayload(obj) : obj;
+      } catch {
+        throw new Error(`匯入碼唔完整或被截斷（共 ${normalizedCode.length} 字元），請改用「📥 下載 JSON 檔」再由本 App「還原」匯入`);
+      }
     }
 
     if (!parsed || !Array.isArray(parsed.transactions)) {
-      throw new Error('資料內容不完整');
+      throw new Error('資料內容缺少帳目清單（transactions）');
     }
     const norm = normalizeState(parsed);
     const dates = norm.transactions.map((t) => t.date).filter(Boolean).sort();
@@ -3566,11 +3588,15 @@
           📱 準備轉入「iPhone 主畫面 App」？
         </div>
         <div class="card-hint" style="margin-bottom:10px;line-height:1.5">
-          因為 iPhone 嘅 Safari 同桌面「主畫面 App」係分開儲存，如果你想用<strong>桌面圖示</strong>記帳，請先按下面掣複製匯入碼（或下載 JSON），再打開桌面「入數啦」App 貼上還原，3 秒搞掂：
+          因為 iPhone 嘅 Safari 同桌面「主畫面 App」係分開儲存，如果你想用<strong>桌面圖示</strong>記帳，推薦按下面 <strong>「📥 下載 JSON 檔」</strong> 存入 iPhone「檔案」，再打開桌面「入數啦」App → 設定 → 還原，100% 成功：
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <button type="button" class="btn btn-primary btn-sm" id="pimp-dl">📥 下載 JSON 檔</button>
           ${decoded.rawCode ? `<button type="button" class="btn btn-secondary btn-sm" id="pimp-copy">📋 複製匯入碼</button>` : ''}
-          <button type="button" class="btn btn-secondary btn-sm" id="pimp-dl" style="${decoded.rawCode ? '' : 'grid-column:1/-1'}">📥 下載 JSON 檔</button>
+        </div>
+        <div id="pimp-code-wrap" style="display:none;margin-top:8px">
+          <div class="card-hint" style="margin-bottom:4px">若未能自動複製，可點一下下面框格「全選 → 複製」：</div>
+          <textarea class="input" id="pimp-code-box" rows="3" readonly style="font-family:monospace;font-size:11px">${esc(decoded.rawCode || '')}</textarea>
         </div>
       </div>
     `, (panel) => {
@@ -3581,13 +3607,21 @@
       if (copyBtn) {
         copyBtn.addEventListener('click', async () => {
           const ok = await copyTextSafe(decoded.rawCode);
-          if (ok) showToast('已複製！打開桌面「入數啦」App 按「貼上私人匯入碼」即可');
-          else showToast('複製失敗，請改按「下載 JSON 檔」', 'warn');
+          if (ok) {
+            showToast('已複製！打開桌面「入數啦」App 按「貼上私人匯入碼」即可');
+          } else {
+            const wrap = panel.querySelector('#pimp-code-wrap');
+            const box = panel.querySelector('#pimp-code-box');
+            wrap.style.display = 'block';
+            box.focus();
+            box.select();
+            showToast('請喺下方框格全選複製，或改按「📥 下載 JSON 檔」', 'warn');
+          }
         });
       }
       panel.querySelector('#pimp-dl').addEventListener('click', () => {
         downloadFile(`yap-sou-la-my-2026-${getTodayDateStr()}.json`, JSON.stringify(decoded.stateObj, null, 2), 'application/json');
-        showToast('已下載 JSON 檔！可喺主畫面 App「設定 → 還原」匯入');
+        showToast('已下載 JSON 檔！打開桌面「入數啦」App 選取此檔即可還原');
       });
     });
   }
@@ -3595,42 +3629,61 @@
   function openPasteImportSheet() {
     openSheet(`
       <div class="sheet-header">
-        <h2 class="sheet-title">🔐 貼上私人匯入碼</h2>
+        <h2 class="sheet-title">🔐 匯入私人紀錄</h2>
         <button class="sheet-close" type="button" data-close-sheet>✕</button>
       </div>
-      <p class="card-hint" style="margin-top:0;line-height:1.5">
-        貼上你的專屬匯入碼（<code>YAP1:...</code>）或整條私人連結，資料會 100% 喺本機解碼還原，絕不經伺服器。
-      </p>
-      <div class="form-group">
-        <textarea class="input" id="paste-imp-text" rows="5" placeholder="在此貼上 YAP1:... 匯入碼或私人連結" style="font-family:monospace;font-size:12px;resize:vertical"></textarea>
+
+      <div class="card" style="padding:12px;margin-bottom:12px;background:var(--surface-soft)">
+        <div style="font-size:13px;font-weight:800;color:var(--primary);margin-bottom:4px">方法 1（最穩陣・推薦）：揀返下載咗嘅 JSON 檔</div>
+        <div class="card-hint" style="margin-bottom:8px;line-height:1.45">喺 Safari 下載咗 <code>yap-sou-la-my-2026.json</code> 後，直接按下面掣喺 iPhone「檔案」揀返佢就 100% 匯入！</div>
+        <button type="button" class="btn btn-primary btn-block btn-sm" id="paste-imp-file">📁 從 iPhone「檔案」選擇 JSON 備份檔</button>
       </div>
+
+      <div style="font-size:13px;font-weight:800;color:var(--primary);margin-bottom:4px">方法 2：貼上私人匯入碼（YAP1:...）</div>
+      <div class="form-group" style="margin-bottom:8px">
+        <textarea class="input" id="paste-imp-text" rows="4" autocorrect="off" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="長按呢度點「貼上」YAP1:... 匯入碼或私人連結" style="font-family:monospace;font-size:12px;resize:vertical"></textarea>
+      </div>
+      <div id="paste-imp-err" class="plain-warn-box" style="display:none;margin-bottom:8px"></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
         <button type="button" class="btn btn-secondary btn-sm" id="paste-imp-clip">📋 由剪貼簿貼上</button>
         <button type="button" class="btn btn-primary btn-sm" id="paste-imp-go">✅ 讀取並預覽</button>
       </div>
     `, (panel) => {
       const ta = panel.querySelector('#paste-imp-text');
+      const errBox = panel.querySelector('#paste-imp-err');
+      const showErr = (msg) => {
+        errBox.textContent = `❌ ${msg}`;
+        errBox.style.display = 'block';
+      };
+
+      panel.querySelector('#paste-imp-file').addEventListener('click', () => {
+        document.getElementById('import-file-input').click();
+      });
+
       panel.querySelector('#paste-imp-clip').addEventListener('click', async () => {
+        errBox.style.display = 'none';
         try {
           const txt = await navigator.clipboard.readText();
           if (txt) {
             ta.value = txt;
-            showToast('已貼上剪貼簿內容，按「讀取並預覽」確認匯入');
+            showToast(`已貼上（${txt.length} 字元），請按「讀取並預覽」`);
           } else {
-            showToast('剪貼簿是空的，請長按輸入框手動貼上', 'warn');
+            showErr('剪貼簿是空的，請長按上面輸入框手動點「貼上」，或改用方法 1 揀 JSON 檔。');
           }
         } catch {
-          showToast('請長按上面輸入框點「貼上」', 'warn');
+          showErr('iPhone 需手動授權貼上：請長按上面輸入框點「貼上」，或改用方法 1 揀 JSON 檔。');
         }
       });
+
       panel.querySelector('#paste-imp-go').addEventListener('click', async () => {
+        errBox.style.display = 'none';
         const val = ta.value.trim();
-        if (!val) { showToast('請先貼上匯入碼', 'warn'); return; }
+        if (!val) { showErr('請先貼上匯入碼，或按上面揀 JSON 備份檔。'); return; }
         try {
           const decoded = await decodeTransferCode(val);
           openPrivateImportConfirmSheet(decoded);
         } catch (err) {
-          showToast(`匯入失敗：${err.message || '匯入碼格式錯誤'}`, 'over');
+          showErr(err.message || '匯入碼格式錯誤');
         }
       });
     });
