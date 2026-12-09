@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>入數啦 — 個人收支・投資・儲蓄管理</title>
+  <meta name="description" content="淺色專業風 iOS 個人記帳 PWA：支援自訂出糧日週期、收入／投資／支出管理、固定重複期數與結束日、看板隱藏私隱模式、淺白消費 Budget、日曆跳轉編輯與圖文新手教學。" />
+  <meta name="theme-color" content="#F4F6F9" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="入數啦" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <header class="app-header">
+      <div class="header-left">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <rect x="3" y="5" width="18" height="14" rx="3" stroke="currentColor" stroke-width="2"/>
+            <line x1="3" y1="9.5" x2="21" y2="9.5" stroke="currentColor" stroke-width="2"/>
+            <path d="M7.5 14.5H12.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <circle cx="16.5" cy="14.5" r="1.5" fill="#60A5FA"/>
+          </svg>
+        </div>
+        <div style="min-width:0">
+          <h1 class="app-title" id="header-title">入數啦</h1>
+          <p class="app-subtitle" id="header-subtitle">HKD · 收支・投資・儲蓄</p>
+        </div>
+      </div>
+      <div class="header-actions" id="header-actions"></div>
+    </header>
+
+    <main class="app-main" id="app-main">
+      <section class="tab-view active" id="view-ledger" aria-label="收支明細與日曆"></section>
+      <section class="tab-view" id="view-dashboard" aria-label="收支與投資圖表"></section>
+      <section class="tab-view" id="view-savings" aria-label="投資與儲蓄追蹤"></section>
+      <section class="tab-view" id="view-settings" aria-label="設定與管理"></section>
+      <section class="tab-view" id="view-tutorial" aria-label="新手圖文教學"></section>
+    </main>
+
+    <nav class="tab-bar" aria-label="主導覽">
+      <button class="tab-btn active" id="nav-ledger" data-tab="ledger" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="3" width="16" height="18" rx="3"/>
+          <line x1="8" y1="8" x2="16" y2="8"/>
+          <line x1="8" y1="12.5" x2="16" y2="12.5"/>
+          <line x1="8" y1="17" x2="12.5" y2="17"/>
+        </svg>
+        <span>明細</span>
+      </button>
+
+      <button class="tab-btn" id="nav-dashboard" data-tab="dashboard" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21.21 15.89A10 10 0 1 1 8 2.83"/>
+          <path d="M22 12A10 10 0 0 0 12 2v10z"/>
+        </svg>
+        <span>圖表</span>
+      </button>
+
+      <button class="fab-add" id="btn-open-add" type="button" aria-label="新增入數紀錄">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+          <line x1="12" y1="5" x2="12" y2="19"/>
+          <line x1="5" y1="12" x2="19" y2="12"/>
+        </svg>
+      </button>
+
+      <button class="tab-btn" id="nav-savings" data-tab="savings" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 5c-1.5 0-2.8 1.4-3 2-3.5-1.5-11-.3-11 5 0 1.8 0 3 2 4.5V20h4v-2h3v2h4v-4c1-.5 1.7-1 2-2h2v-4h-2c0-1-.5-1.5-1-2"/>
+          <path d="M2 9v1c0 1.1.9 2 2 2h1"/>
+          <circle cx="16" cy="11" r="1"/>
+        </svg>
+        <span>儲蓄</span>
+      </button>
+
+      <button class="tab-btn" id="nav-settings" data-tab="settings" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+        <span>設定</span>
+      </button>
+    </nav>
+  </div>
+
+  <div class="sheet-backdrop" id="sheet-backdrop" aria-hidden="true">
+    <div class="sheet-panel" id="sheet-panel" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+  <input type="file" id="import-file-input" accept="application/json" style="display:none" />
+
+  <script src="./app.js"></script>
+</body>
+</html>
