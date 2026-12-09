@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const STORAGE_KEY = 'yap_sou_la_demo_v3';
+  const STORAGE_KEY = 'yap_sou_la_v4';
   const CURRENCY = 'HK$';
 
   const TUTORIAL_IMAGES = {
@@ -221,12 +221,15 @@
       budget: {
         mode: 'percent',
         percentOfDisposable: 65,
-        monthlyAmount: 9000,
+        monthlyAmount: 0,
         deductAmortizedFromBase: false,
         excludeFixed: true,
         excludeAmortized: true
       },
-      ...base,
+      incomeCategories: base.incomeCategories,
+      investmentCategories: base.investmentCategories,
+      expenseCategories: base.expenseCategories,
+      creditCards: [],
       transactions: [],
       recurringRules: [],
       amortizations: []
@@ -346,10 +349,13 @@
         const parsed = JSON.parse(raw);
         if (parsed && parsed.version === 2) return normalizeState(parsed);
       }
+      ['yap_sou_la_demo_v3', 'yap_sou_la_demo_v2', 'yap_sou_la_preview_v3'].forEach((k) => {
+        localStorage.removeItem(k);
+      });
     } catch (e) {}
-    const demo = createDemoState();
-    saveStateObj(demo);
-    return demo;
+    const clean = createEmptyState();
+    saveStateObj(clean);
+    return clean;
   }
 
   function saveStateObj(obj) {
@@ -1875,7 +1881,9 @@
           <h2 class="card-title">我的信用卡 (${state.creditCards.length})</h2>
           <button class="btn btn-sm btn-primary" id="st-add-card" type="button">＋ 新增卡</button>
         </div>
-        ${state.creditCards.map((c) => `
+        ${state.creditCards.length === 0
+          ? `<div class="card-hint" style="padding:6px 0">尚未新增信用卡（可按右上角「＋ 新增卡」加入常用信用卡）</div>`
+          : state.creditCards.map((c) => `
           <div class="settings-row">
             <div style="display:flex;align-items:center;gap:10px;min-width:0">
               <span class="cat-badge" style="width:34px;height:34px;font-size:15px;background:${c.color}18">💳</span>
@@ -2990,7 +2998,17 @@
   document.getElementById('btn-open-add').addEventListener('click', () => openAddOrEditSheet());
 
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => { navigator.serviceWorker.register('./sw.js').catch(() => {}); });
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    });
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
+        .then((reg) => { reg.update().catch(() => {}); })
+        .catch(() => {});
+    });
   }
 
   materializeRecurringUpTo(getTodayCycleYM());
