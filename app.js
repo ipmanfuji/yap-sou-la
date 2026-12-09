@@ -1282,6 +1282,7 @@
             <div class="empty-icon">📒</div>
             <div class="empty-title">此條件暫無紀錄</div>
             <div>按下方 <strong>＋</strong> 快速入數，或切換「日曆」點選日期補記</div>
+            ${state.transactions.length === 0 ? `<div style="margin-top:12px"><button type="button" class="btn btn-sm btn-secondary" id="l-paste-import-btn">🔐 貼上私人匯入碼還原紀錄</button></div>` : ''}
           </div>`;
       } else {
         for (const [dateStr, items] of groups.entries()) {
@@ -1378,6 +1379,9 @@
 
     const octBtn = document.getElementById('l-octopus-btn');
     if (octBtn) octBtn.addEventListener('click', openOctopusSheet);
+
+    const pasteImpBtn = document.getElementById('l-paste-import-btn');
+    if (pasteImpBtn) pasteImpBtn.addEventListener('click', openPasteImportSheet);
 
     container.querySelectorAll('[data-lmode]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2172,6 +2176,10 @@
           </div>
         </div>
         <div class="settings-row">
+          <div class="settings-row-main"><div class="settings-row-title">🔐 貼上私人匯入碼</div><div class="settings-row-sub">貼上專屬匯入碼（YAP1:...）即時將資料導入本機，無需上載伺服器</div></div>
+          <button class="btn btn-sm btn-secondary" id="st-paste-import" type="button">貼上匯入</button>
+        </div>
+        <div class="settings-row">
           <div class="settings-row-main"><div class="settings-row-title">清空試玩資料 / 重載示範</div><div class="settings-row-sub">準備好正式記帳時，按「清空」即可由零開始</div></div>
           <div style="display:flex;gap:6px">
             <button class="btn btn-sm btn-danger" id="st-clear" type="button">清空重來</button>
@@ -2230,6 +2238,7 @@
     document.getElementById('st-csv').addEventListener('click', exportCSV);
     document.getElementById('st-json').addEventListener('click', exportJSON);
     document.getElementById('st-import').addEventListener('click', () => document.getElementById('import-file-input').click());
+    document.getElementById('st-paste-import').addEventListener('click', openPasteImportSheet);
     document.getElementById('st-clear').addEventListener('click', () => {
       if (!confirm('確定清空所有試玩資料，由零開始記帳？')) return;
       state = createEmptyState(); saveState();
@@ -3385,6 +3394,259 @@
     e.target.value = '';
   });
 
+  // ---------- Private Client-Side Hash & Transfer Code Import (Zero Server Exposure) ----------
+  async function copyTextSafe(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function expandCompactPayload(c) {
+    const types = ['expense', 'investment', 'income'];
+    const natures = ['variable', 'fixed', 'amortized'];
+    const pms = ['cash', 'octopus', 'fps', 'card'];
+    const ic = Array.isArray(c.ic) ? c.ic : [];
+    const vc = Array.isArray(c.vc) ? c.vc : [];
+    const ec = Array.isArray(c.ec) ? c.ec : [];
+    const cc = Array.isArray(c.cc) ? c.cc : [];
+    const allCatIds = [...ic, ...vc, ...ec].map((x) => x.id);
+    const cardIds = cc.map((x) => x.id);
+
+    const transactions = (Array.isArray(c.tx) ? c.tx : []).map((row, idx) => ({
+      id: `imp_${idx + 1}`,
+      date: String(row[0] || ''),
+      type: types[row[1]] || 'expense',
+      nature: natures[row[2]] || 'variable',
+      amount: round2(Number(row[3]) || 0),
+      categoryId: allCatIds[row[4]] || 'exp_other',
+      paymentMethod: pms[row[5]] || 'cash',
+      cardId: row[6] >= 0 ? (cardIds[row[6]] || null) : null,
+      note: String(row[7] || ''),
+      recurringRuleId: null,
+      recurringCycle: null
+    }));
+
+    return {
+      version: 4,
+      cycleStartDay: c.cs || 1,
+      initialSavings: Number(c.is || 0),
+      budget: c.b || undefined,
+      incomeCategories: ic,
+      investmentCategories: vc,
+      expenseCategories: ec,
+      creditCards: cc,
+      amortizations: Array.isArray(c.am) ? c.am : [],
+      recurringRules: Array.isArray(c.rr) ? c.rr : [],
+      octopusTopups: Array.isArray(c.ot) ? c.ot : [],
+      transactions
+    };
+  }
+
+  async function decodeTransferCode(rawInput) {
+    let s = String(rawInput || '').trim();
+    const hashIdx = s.indexOf('#import=');
+    if (hashIdx >= 0) s = s.slice(hashIdx + 8).trim();
+    else if (s.startsWith('import=')) s = s.slice(7).trim();
+    try { s = decodeURIComponent(s); } catch {}
+    s = s.replace(/\s+/g, '');
+
+    let parsed = null;
+    let normalizedCode = s;
+    if (s.startsWith('YAP1:')) {
+      const b64url = s.slice(5);
+      const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64url.length % 4)) % 4);
+      const binStr = atob(b64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+      if (typeof DecompressionStream === 'undefined') {
+        throw new Error('瀏覽器版本較舊，請改用「設定 → 還原 JSON 備份檔」匯入');
+      }
+      const ds = new DecompressionStream('gzip');
+      const stream = new Blob([bytes]).stream().pipeThrough(ds);
+      const jsonText = await new Response(stream).text();
+      const obj = JSON.parse(jsonText);
+      parsed = obj && obj.v === 1 && Array.isArray(obj.tx) ? expandCompactPayload(obj) : obj;
+    } else if (s.startsWith('{')) {
+      parsed = JSON.parse(String(rawInput).trim());
+      normalizedCode = '';
+    } else {
+      throw new Error('格式無效：請確認匯入碼以 YAP1: 開頭，或為完整 JSON 備份');
+    }
+
+    if (!parsed || !Array.isArray(parsed.transactions)) {
+      throw new Error('資料內容不完整');
+    }
+    const norm = normalizeState(parsed);
+    const dates = norm.transactions.map((t) => t.date).filter(Boolean).sort();
+    return {
+      stateObj: norm,
+      rawCode: normalizedCode,
+      txCount: norm.transactions.length,
+      amortCount: norm.amortizations.length,
+      ruleCount: norm.recurringRules.length,
+      dateMin: dates[0] || '',
+      dateMax: dates[dates.length - 1] || ''
+    };
+  }
+
+  function applyImportedState(stateObj, stripHash = false) {
+    state = normalizeState(stateObj);
+    state.uiPrefs.dismissedTutorialTip = true;
+    saveState();
+    ui.selectedCycle = getTodayCycleYM();
+    ui.dashCycle = ui.selectedCycle;
+    ui.savingsYear = parseYM(ui.selectedCycle).y;
+    if (stripHash && window.location.hash) {
+      try {
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+      } catch {}
+    }
+    closeSheet();
+    switchTab('ledger');
+    showToast(`已成功匯入 ${state.transactions.length} 筆私人紀錄！`);
+  }
+
+  function openPrivateImportConfirmSheet(decoded) {
+    const existingCount = state.transactions.length;
+    openSheet(`
+      <div class="sheet-header">
+        <h2 class="sheet-title">🔐 私人紀錄一鍵匯入</h2>
+        <button class="sheet-close" type="button" data-close-sheet>✕</button>
+      </div>
+
+      <div class="plain-summary-box" style="margin-top:0;margin-bottom:12px">
+        🔒 <strong>100% 私隱保障</strong>：呢批資料只存在於你條私人網址 <code>#</code> 後方，<strong>完全唔會上傳去 GitHub 或任何伺服器</strong>，只會儲存在你自己部手機本機。
+      </div>
+
+      <div class="budget-formula-line num" style="margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+          <span>待匯入收支／投資紀錄</span>
+          <strong>${decoded.txCount} 筆</strong>
+        </div>
+        ${decoded.amortCount > 0 ? `
+          <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+            <span>年度大額攤分項目</span>
+            <strong>${decoded.amortCount} 項</strong>
+          </div>` : ''}
+        ${decoded.dateMin ? `
+          <div style="display:flex;justify-content:space-between">
+            <span>紀錄日期範圍</span>
+            <strong>${esc(decoded.dateMin)} 至 ${esc(decoded.dateMax)}</strong>
+          </div>` : ''}
+      </div>
+
+      ${existingCount > 0 ? `
+        <div class="plain-warn-box" style="margin-bottom:12px">
+          ⚠️ 本機目前已有 ${existingCount} 筆紀錄；匯入將會以呢批私人紀錄覆蓋。
+        </div>` : ''}
+
+      <button type="button" class="btn btn-primary btn-block" id="pimp-apply" style="margin-bottom:8px">
+        ✅ 立即匯入本頁並開始記帳
+      </button>
+
+      <div class="card" style="padding:12px;margin-top:12px;margin-bottom:0;background:var(--surface-soft)">
+        <div style="font-size:12.5px;font-weight:800;color:var(--primary);margin-bottom:6px">
+          📱 準備轉入「iPhone 主畫面 App」？
+        </div>
+        <div class="card-hint" style="margin-bottom:10px;line-height:1.5">
+          因為 iPhone 嘅 Safari 同桌面「主畫面 App」係分開儲存，如果你想用<strong>桌面圖示</strong>記帳，請先按下面掣複製匯入碼（或下載 JSON），再打開桌面「入數啦」App 貼上還原，3 秒搞掂：
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          ${decoded.rawCode ? `<button type="button" class="btn btn-secondary btn-sm" id="pimp-copy">📋 複製匯入碼</button>` : ''}
+          <button type="button" class="btn btn-secondary btn-sm" id="pimp-dl" style="${decoded.rawCode ? '' : 'grid-column:1/-1'}">📥 下載 JSON 檔</button>
+        </div>
+      </div>
+    `, (panel) => {
+      panel.querySelector('#pimp-apply').addEventListener('click', () => {
+        applyImportedState(decoded.stateObj, true);
+      });
+      const copyBtn = panel.querySelector('#pimp-copy');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', async () => {
+          const ok = await copyTextSafe(decoded.rawCode);
+          if (ok) showToast('已複製！打開桌面「入數啦」App 按「貼上私人匯入碼」即可');
+          else showToast('複製失敗，請改按「下載 JSON 檔」', 'warn');
+        });
+      }
+      panel.querySelector('#pimp-dl').addEventListener('click', () => {
+        downloadFile(`yap-sou-la-my-2026-${getTodayDateStr()}.json`, JSON.stringify(decoded.stateObj, null, 2), 'application/json');
+        showToast('已下載 JSON 檔！可喺主畫面 App「設定 → 還原」匯入');
+      });
+    });
+  }
+
+  function openPasteImportSheet() {
+    openSheet(`
+      <div class="sheet-header">
+        <h2 class="sheet-title">🔐 貼上私人匯入碼</h2>
+        <button class="sheet-close" type="button" data-close-sheet>✕</button>
+      </div>
+      <p class="card-hint" style="margin-top:0;line-height:1.5">
+        貼上你的專屬匯入碼（<code>YAP1:...</code>）或整條私人連結，資料會 100% 喺本機解碼還原，絕不經伺服器。
+      </p>
+      <div class="form-group">
+        <textarea class="input" id="paste-imp-text" rows="5" placeholder="在此貼上 YAP1:... 匯入碼或私人連結" style="font-family:monospace;font-size:12px;resize:vertical"></textarea>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+        <button type="button" class="btn btn-secondary btn-sm" id="paste-imp-clip">📋 由剪貼簿貼上</button>
+        <button type="button" class="btn btn-primary btn-sm" id="paste-imp-go">✅ 讀取並預覽</button>
+      </div>
+    `, (panel) => {
+      const ta = panel.querySelector('#paste-imp-text');
+      panel.querySelector('#paste-imp-clip').addEventListener('click', async () => {
+        try {
+          const txt = await navigator.clipboard.readText();
+          if (txt) {
+            ta.value = txt;
+            showToast('已貼上剪貼簿內容，按「讀取並預覽」確認匯入');
+          } else {
+            showToast('剪貼簿是空的，請長按輸入框手動貼上', 'warn');
+          }
+        } catch {
+          showToast('請長按上面輸入框點「貼上」', 'warn');
+        }
+      });
+      panel.querySelector('#paste-imp-go').addEventListener('click', async () => {
+        const val = ta.value.trim();
+        if (!val) { showToast('請先貼上匯入碼', 'warn'); return; }
+        try {
+          const decoded = await decodeTransferCode(val);
+          openPrivateImportConfirmSheet(decoded);
+        } catch (err) {
+          showToast(`匯入失敗：${err.message || '匯入碼格式錯誤'}`, 'over');
+        }
+      });
+    });
+  }
+
+  async function checkHashImportOnBoot() {
+    const h = window.location.hash || '';
+    if (!h.startsWith('#import=')) return;
+    try {
+      const decoded = await decodeTransferCode(h);
+      openPrivateImportConfirmSheet(decoded);
+    } catch (err) {
+      showToast(`私人連結解碼失敗：${err.message || '連結可能被截斷'}`, 'over');
+    }
+  }
+
   // ---------- Nav & Boot ----------
   function switchTab(tab) {
     if (tab !== 'tutorial') ui.lastNonTutorialTab = tab;
@@ -3410,6 +3672,7 @@
     openAddOrEditSheet,
     openBudgetSheet,
     openOctopusSheet,
+    openPasteImportSheet,
     closeSheet,
     setLedgerMode: (m) => { ui.ledgerMode = m; renderLedger(); },
     loadDemoData: () => {
@@ -3438,6 +3701,9 @@
     });
   }
 
+  window.addEventListener('hashchange', checkHashImportOnBoot);
+
   materializeRecurringUpTo(getTodayCycleYM());
   renderAll();
+  checkHashImportOnBoot();
 })();
