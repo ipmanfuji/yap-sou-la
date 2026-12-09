@@ -329,18 +329,34 @@
   }
 
   function normalizeState(st) {
+    const base = defaultCatalog();
+    st.version = 2;
     if (!st.uiPrefs) st.uiPrefs = defaultUiPrefs();
     if (!st.uiPrefs.hiddenMetrics) st.uiPrefs.hiddenMetrics = {};
-    if (!Array.isArray(st.investmentCategories)) st.investmentCategories = defaultCatalog().investmentCategories;
+    if (!Array.isArray(st.incomeCategories) || !st.incomeCategories.length) st.incomeCategories = base.incomeCategories;
+    if (!Array.isArray(st.investmentCategories) || !st.investmentCategories.length) st.investmentCategories = base.investmentCategories;
+    if (!Array.isArray(st.expenseCategories) || !st.expenseCategories.length) st.expenseCategories = base.expenseCategories;
+    if (!Array.isArray(st.creditCards)) st.creditCards = [];
+    if (!Array.isArray(st.transactions)) st.transactions = [];
+    if (!Array.isArray(st.recurringRules)) st.recurringRules = [];
+    if (!Array.isArray(st.amortizations)) st.amortizations = [];
     if (!Array.isArray(st.octopusTopups)) st.octopusTopups = [];
+    if (!st.budget) {
+      st.budget = {
+        mode: 'percent',
+        percentOfDisposable: 65,
+        monthlyAmount: 0,
+        deductAmortizedFromBase: false,
+        excludeFixed: true,
+        excludeAmortized: true
+      };
+    }
     if (!st.cycleStartDay) st.cycleStartDay = 1;
-    if (Array.isArray(st.recurringRules)) {
-      for (const r of st.recurringRules) {
-        if (!r.endMode) {
-          if (r.repeatCount) r.endMode = 'count';
-          else if (r.endDate || r.endCycle) r.endMode = 'date';
-          else r.endMode = 'forever';
-        }
+    for (const r of st.recurringRules) {
+      if (!r.endMode) {
+        if (r.repeatCount) r.endMode = 'count';
+        else if (r.endDate || r.endCycle) r.endMode = 'date';
+        else r.endMode = 'forever';
       }
     }
     return st;
@@ -351,7 +367,7 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && parsed.version === 2) return normalizeState(parsed);
+        if (parsed && Array.isArray(parsed.transactions)) return normalizeState(parsed);
       }
       ['yap_sou_la_demo_v3', 'yap_sou_la_demo_v2', 'yap_sou_la_preview_v3'].forEach((k) => {
         localStorage.removeItem(k);
@@ -363,7 +379,13 @@
   }
 
   function saveStateObj(obj) {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(obj)); } catch (e) {}
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(obj));
+      return true;
+    } catch (e) {
+      console.error('saveStateObj failed:', e);
+      return false;
+    }
   }
 
   let state = loadState();
@@ -3443,7 +3465,7 @@
     }));
 
     return {
-      version: 4,
+      version: 2,
       cycleStartDay: c.cs || 1,
       initialSavings: Number(c.is || 0),
       budget: c.b || undefined,
