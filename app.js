@@ -232,7 +232,8 @@
       creditCards: [],
       transactions: [],
       recurringRules: [],
-      amortizations: []
+      amortizations: [],
+      octopusTopups: []
     };
   }
 
@@ -297,12 +298,14 @@
         { id: 'amo_insurance', type: 'expense', title: '年度危疾及自願醫保', totalAmount: 14400, months: 12, startCycle: c2, categoryId: 'exp_insurance', paymentMethod: 'card', cardId: 'card_sc_simply', note: '年繳保費均攤', active: true },
         { id: 'amo_tax', type: 'expense', title: '薪俸稅年度預留', totalAmount: 18000, months: 12, startCycle: c1, categoryId: 'exp_tax', paymentMethod: 'fps', cardId: null, note: '每月預留交稅', active: true }
       ],
+      octopusTopups: [
+        { id: uid('oct'), date: clampToToday(addDays(today, -3)), amount: 500, cardId: 'card_hsbc_red', note: '八達通自動增值' }
+      ],
       transactions: [
         { id: uid('tx'), type: 'expense', nature: 'variable', amount: 76, categoryId: 'exp_food', date: clampToToday(today), paymentMethod: 'octopus', cardId: null, note: '茶餐廳午餐 + 凍檸茶', recurringRuleId: null, recurringCycle: null },
         { id: uid('tx'), type: 'expense', nature: 'variable', amount: 44, categoryId: 'exp_food', date: clampToToday(today), paymentMethod: 'card', cardId: 'card_hsbc_red', note: '手沖咖啡', recurringRuleId: null, recurringCycle: null },
         { id: uid('tx'), type: 'expense', nature: 'variable', amount: 486, categoryId: 'exp_daily', date: clampToToday(addDays(today, -1)), paymentMethod: 'card', cardId: 'card_hsbc_red', note: 'HKTVmall 超市日用品', recurringRuleId: null, recurringCycle: null },
         { id: uid('tx'), type: 'expense', nature: 'variable', amount: 640, categoryId: 'exp_food', date: clampToToday(addDays(today, -2)), paymentMethod: 'card', cardId: 'card_citi_cb', note: '朋友週末日本料理聚餐', recurringRuleId: null, recurringCycle: null },
-        { id: uid('tx'), type: 'expense', nature: 'variable', amount: 320, categoryId: 'exp_transport', date: clampToToday(addDays(today, -3)), paymentMethod: 'octopus', cardId: null, note: '八達通自動增值', recurringRuleId: null, recurringCycle: null },
         { id: uid('tx'), type: 'expense', nature: 'variable', amount: 1280, categoryId: 'exp_shopping', date: clampToToday(addDays(today, -4)), paymentMethod: 'card', cardId: 'card_hsbc_red', note: '冬季外套', recurringRuleId: null, recurringCycle: null },
         { id: uid('tx'), type: 'expense', nature: 'variable', amount: 240, categoryId: 'exp_fun', date: clampToToday(addDays(today, -5)), paymentMethod: 'cash', cardId: null, note: '戲飛兩張', recurringRuleId: null, recurringCycle: null },
         { id: uid('tx'), type: 'income', nature: 'variable', amount: 2400, categoryId: 'inc_invest', date: clampToToday(addDays(today, -2)), paymentMethod: 'fps', cardId: null, note: '高息 ETF 季度派息', recurringRuleId: null, recurringCycle: null },
@@ -329,6 +332,7 @@
     if (!st.uiPrefs) st.uiPrefs = defaultUiPrefs();
     if (!st.uiPrefs.hiddenMetrics) st.uiPrefs.hiddenMetrics = {};
     if (!Array.isArray(st.investmentCategories)) st.investmentCategories = defaultCatalog().investmentCategories;
+    if (!Array.isArray(st.octopusTopups)) st.octopusTopups = [];
     if (!st.cycleStartDay) st.cycleStartDay = 1;
     if (Array.isArray(st.recurringRules)) {
       for (const r of st.recurringRules) {
@@ -380,6 +384,8 @@
     dashYear: parseYM(initCycle).y,
     dashType: 'expense',
     dashSelectedCat: null,
+    savingsMode: 'ytd', // 'ytd' | 'all' | 'year'
+    savingsYear: parseYM(initCycle).y,
     savingsRange: 6,
     tutorialFilter: 'all' // all | overview | add | budget | calendar | install
   };
@@ -625,6 +631,39 @@
     return out;
   }
 
+  function getCycleOctopusStats(cycleYM) {
+    const bounds = getCycleBounds(cycleYM, state.cycleStartDay);
+    const topups = (state.octopusTopups || [])
+      .filter((o) => o.date && o.date >= bounds.start && o.date <= bounds.end)
+      .sort((a, b) => b.date.localeCompare(a.date));
+    const topupTotal = round2(topups.reduce((s, o) => s + Number(o.amount || 0), 0));
+
+    const cycleTxs = state.transactions.filter(
+      (t) => t.type === 'expense' && t.paymentMethod === 'octopus' && t.date && t.date >= bounds.start && t.date <= bounds.end
+    );
+    const nonTransportSpent = round2(
+      cycleTxs.filter((t) => t.categoryId !== 'exp_transport').reduce((s, t) => s + t.amount, 0)
+    );
+    const manualTransportSpent = round2(
+      cycleTxs.filter((t) => t.categoryId === 'exp_transport').reduce((s, t) => s + t.amount, 0)
+    );
+    const residualTransport = topupTotal > 0
+      ? round2(Math.max(0, topupTotal - nonTransportSpent - manualTransportSpent))
+      : 0;
+    const overNonTransport = topupTotal > 0 && (nonTransportSpent + manualTransportSpent) > topupTotal
+      ? round2(nonTransportSpent + manualTransportSpent - topupTotal)
+      : 0;
+
+    return {
+      topups,
+      topupTotal,
+      nonTransportSpent,
+      manualTransportSpent,
+      residualTransport,
+      overNonTransport
+    };
+  }
+
   function getCycleEntries(cycleYM) {
     const todayCycle = getTodayCycleYM();
     if (monthDiff(cycleYM, todayCycle) >= 0) {
@@ -634,7 +673,26 @@
     const txs = state.transactions.filter((t) => t.date && t.date >= bounds.start && t.date <= bounds.end);
     const amos = getAmortizationEntriesForCycle(cycleYM);
     const projs = getProjectedFutureRecurringForCycle(cycleYM);
-    return [...txs, ...amos, ...projs].sort((a, b) => {
+    const oct = getCycleOctopusStats(cycleYM);
+    const octAuto = [];
+    if (oct.residualTransport > 0 && oct.topups.length > 0) {
+      const deductParts = [];
+      if (oct.nonTransportSpent > 0) deductParts.push(`已記食買 ${formatMoney(oct.nonTransportSpent)}`);
+      if (oct.manualTransportSpent > 0) deductParts.push(`手動交通 ${formatMoney(oct.manualTransportSpent)}`);
+      octAuto.push({
+        id: `oct_auto_${cycleYM}`,
+        isOctopusAuto: true,
+        type: 'expense',
+        nature: 'variable',
+        amount: oct.residualTransport,
+        categoryId: 'exp_transport',
+        date: oct.topups[0].date,
+        paymentMethod: 'octopus',
+        cardId: null,
+        note: `八達通自動倒推（增值 ${formatMoney(oct.topupTotal)}${deductParts.length ? ` − ${deductParts.join(' − ')}` : ''}）`
+      });
+    }
+    return [...txs, ...amos, ...projs, ...octAuto].sort((a, b) => {
       if (a.date !== b.date) return b.date.localeCompare(a.date);
       return b.amount - a.amount;
     });
@@ -662,31 +720,52 @@
   }
 
   // Plain-Cantonese helpers for Budget scope
+  function getEffectiveBudgetExclusions(b) {
+    if (b.mode === 'percent') {
+      return {
+        excludeFixed: true, // Always excluded in % mode because already deducted from disposable base
+        excludeAmortized: b.deductAmortizedFromBase ? true : Boolean(b.excludeAmortized)
+      };
+    }
+    return {
+      excludeFixed: Boolean(b.excludeFixed),
+      excludeAmortized: Boolean(b.excludeAmortized)
+    };
+  }
+
   function getPlainBudgetScopeShort(b) {
-    const incFixed = !b.excludeFixed;
-    const incAmort = !b.excludeAmortized;
+    const eff = getEffectiveBudgetExclusions(b);
+    const incFixed = !eff.excludeFixed;
+    const incAmort = !eff.excludeAmortized;
     if (!incFixed && !incAmort) return '只計日常洗費';
     if (incFixed && !incAmort) return '日常＋固定開支';
     if (!incFixed && incAmort) return '日常＋年度攤分';
     return '計晒全部支出';
   }
 
-  function getPlainBudgetScopeSentence(includeFixed, includeAmortized) {
+  function getPlainBudgetScopeSentence(mode, includeFixed, includeAmortized, deductAmortFromBase = false) {
+    if (mode === 'percent') {
+      if (deductAmortFromBase || !includeAmortized) {
+        return '✅ 白話總結：每月固定開支（供樓／交租）已自動先扣起唔會重複計；呢筆 Budget 專注管你日常食、買、玩、搭車。';
+      }
+      return '✅ 白話總結：每月固定開支已先扣起；呢筆 Budget 會一齊計「日常洗費 ＋ 保險／交稅年度攤分」。';
+    }
     if (!includeFixed && !includeAmortized) {
-      return '✅ 白話總結：呢個 Budget 專注管你「日常食、買、玩、搭車」；供樓交租同保險交稅唔會扣走呢筆零用額度。';
+      return '✅ 白話總結：呢筆固定上限專注管你「日常食、買、玩、搭車」；供樓交租同保險交稅唔會扣走呢筆零用額度。';
     }
     if (includeFixed && !includeAmortized) {
-      return '✅ 白話總結：呢個 Budget 會一齊扣「日常洗費 ＋ 供樓交租月費」，但唔計年繳保險／交稅攤分。';
+      return '✅ 白話總結：呢筆固定上限會一齊扣「日常洗費 ＋ 供樓交租月費」，但唔計年繳保險／交稅攤分。';
     }
     if (!includeFixed && includeAmortized) {
-      return '✅ 白話總結：呢個 Budget 會一齊扣「日常洗費 ＋ 保險交稅攤分」，但唔計供樓交租月費。';
+      return '✅ 白話總結：呢筆固定上限會一齊扣「日常洗費 ＋ 保險交稅攤分」，但唔計供樓交租月費。';
     }
-    return '✅ 白話總結：呢個 Budget 會管晒「所有支出」（日常洗費 ＋ 供樓交租 ＋ 保險交稅攤分全部一齊扣）。';
+    return '✅ 白話總結：呢筆固定上限會管晒「所有支出」（日常洗費 ＋ 供樓交租 ＋ 保險交稅攤分全部一齊扣）。';
   }
 
   function getCycleBudgetStats(cycleYM) {
     const totals = getCycleTotals(cycleYM);
     const b = state.budget;
+    const eff = getEffectiveBudgetExclusions(b);
 
     const disposableBase = Math.max(
       0,
@@ -700,8 +779,8 @@
     let spent = 0;
     for (const e of totals.entries) {
       if (e.type !== 'expense') continue;
-      if (e.nature === 'fixed' && b.excludeFixed) continue;
-      if (e.nature === 'amortized' && b.excludeAmortized) continue;
+      if (e.nature === 'fixed' && eff.excludeFixed) continue;
+      if (e.nature === 'amortized' && eff.excludeAmortized) continue;
       spent += e.amount;
     }
     spent = round2(spent);
@@ -740,6 +819,12 @@
     for (const t of state.transactions) {
       if (t.date) {
         const c = getCycleForDate(t.date, state.cycleStartDay);
+        if (c < minC) minC = c;
+      }
+    }
+    for (const o of (state.octopusTopups || [])) {
+      if (o.date) {
+        const c = getCycleForDate(o.date, state.cycleStartDay);
         if (c < minC) minC = c;
       }
     }
@@ -896,11 +981,13 @@
     const cat = getCategory(item.type, item.categoryId);
     const pmLabel = getPaymentLabel(item);
     const typeTag = item.type === 'investment' ? `<span class="tag tag-invest">投資</span>` : '';
-    const natureTag = item.nature === 'fixed'
-      ? `<span class="tag tag-fixed">${esc(getFixedBadgeLabel(item))}</span>`
-      : item.nature === 'amortized'
-        ? `<span class="tag tag-amort">攤分 ${item.installmentIndex}/${item.installmentTotal}</span>`
-        : '';
+    const natureTag = item.isOctopusAuto
+      ? `<span class="tag tag-amort">自動倒推</span>`
+      : item.nature === 'fixed'
+        ? `<span class="tag tag-fixed">${esc(getFixedBadgeLabel(item))}</span>`
+        : item.nature === 'amortized'
+          ? `<span class="tag tag-amort">攤分 ${item.installmentIndex}/${item.installmentTotal}</span>`
+          : '';
     const pmTag = item.type !== 'income'
       ? `<span class="tag tag-card">${item.paymentMethod === 'card' ? '💳 ' : ''}${esc(pmLabel)}</span>`
       : '';
@@ -908,7 +995,7 @@
     const prefix = item.type === 'income' ? '+' : '-';
 
     return `
-      <button class="tx-row" type="button" data-tx-id="${esc(item.id)}" data-amo-id="${esc(item.amortizationId || '')}" data-proj-rule="${esc(item.isProjectedRecurring ? item.recurringRuleId : '')}">
+      <button class="tx-row" type="button" data-tx-id="${esc(item.id)}" data-amo-id="${esc(item.amortizationId || '')}" data-proj-rule="${esc(item.isProjectedRecurring ? item.recurringRuleId : '')}" data-oct-auto="${item.isOctopusAuto ? '1' : ''}">
         <div class="cat-badge" style="background:${cat.color}18">${cat.icon}</div>
         <div class="tx-main">
           <div class="tx-top">
@@ -927,6 +1014,10 @@
   function bindTxRowClicks(rootEl) {
     rootEl.querySelectorAll('.tx-row').forEach((row) => {
       row.addEventListener('click', () => {
+        if (row.dataset.octAuto) {
+          openOctopusSheet();
+          return;
+        }
         if (row.dataset.amoId) {
           const amo = state.amortizations.find((a) => a.id === row.dataset.amoId);
           if (amo) openAmortizationEditSheet(amo);
@@ -1050,18 +1141,20 @@
     const todayCycle = getTodayCycleYM();
     const { entries, income, investment, expense, savings } = getCycleTotals(cycleYM);
     const b = getCycleBudgetStats(cycleYM);
+    const oct = getCycleOctopusStats(cycleYM);
     const barW = Math.min(100, Math.max(0, b.pct));
     const hideAll = Boolean(state.uiPrefs.hideAmounts);
     const collapsed = Boolean(state.uiPrefs.collapseLedgerDash);
 
+    // Budget is ALWAYS visible & excluded from Dashboard hide/collapse
     let budgetBanner = '';
     if (b.limit > 0 && b.status === 'over') {
-      budgetBanner = `<div class="budget-alert-banner over">⚠️ 本期消費已超出 Budget ${hideAll ? `${CURRENCY} ••••` : formatMoney(Math.abs(b.remaining))}（已用 ${Math.round(b.pct)}%）</div>`;
+      budgetBanner = `<div class="budget-alert-banner over">⚠️ 本期消費已超出 Budget ${formatMoney(Math.abs(b.remaining))}（已用 ${Math.round(b.pct)}%）</div>`;
     } else if (b.limit > 0 && b.status === 'warn') {
       budgetBanner = `<div class="budget-alert-banner warn">🔔 已用本期 Budget ${Math.round(b.pct)}%，請留意日常洗費</div>`;
     }
 
-    const formulaLine = b.mode === 'percent' && !hideAll
+    const formulaLine = b.mode === 'percent' && !hideAll && !collapsed
       ? `<div class="budget-formula-line num">扣起投資及固定開支後可動用 <strong>${formatMoney(b.disposableBase)}</strong> × <strong>${b.percent}%</strong> = 今期消費 Budget <strong>${formatMoney(b.limit)}</strong></div>`
       : '';
 
@@ -1077,22 +1170,23 @@
         </div>
       </div>` : '';
 
-    const overviewHtml = collapsed ? `
+    // Section A: 4-pillar Dashboard (Hide / Collapse controls ONLY affect this section)
+    const dashboardSectionHtml = collapsed ? `
       <div class="collapsed-dash-bar">
         <div class="dash-ctrl-title">
-          <span>📊 本期收支・投資・儲蓄看板</span>
-          <span class="tag tag-card">${hideAll ? '已隱藏金額' : `Budget 餘 ${formatMoney(b.remaining)}`}</span>
+          <span>📊 本期收支・投資・儲蓄</span>
+          <span style="font-size:11px;font-weight:500;color:var(--text-tertiary)">已收起（點展開查看明細數字）</span>
         </div>
         <div class="dash-ctrl-btns">
           <button type="button" class="mini-ctrl-btn" id="l-toggle-mask">${hideAll ? '🙈 顯示' : '👁️ 隱藏'}</button>
           <button type="button" class="mini-ctrl-btn" id="l-toggle-collapse">▼ 展開</button>
         </div>
       </div>` : `
-      <div class="card">
+      <div class="card" style="padding-bottom:13px">
         <div class="dash-ctrl-bar">
           <div class="dash-ctrl-title">
             <span>本期收支・投資・儲蓄</span>
-            <span style="font-size:11px;font-weight:500;color:var(--text-tertiary)">（點格仔可單獨隱藏）</span>
+            <span style="font-size:11px;font-weight:500;color:var(--text-tertiary)">（點格仔可單獨隱藏，唔影響下方 Budget）</span>
           </div>
           <div class="dash-ctrl-btns">
             <button type="button" class="mini-ctrl-btn ${hideAll ? 'active' : ''}" id="l-toggle-mask">${hideAll ? '🙈 顯示數字' : '👁️ 隱藏數字'}</button>
@@ -1100,7 +1194,7 @@
           </div>
         </div>
 
-        <div class="summary-quad">
+        <div class="summary-quad" style="padding-bottom:0;border-bottom:none;margin-bottom:0">
           <button type="button" class="summary-cell" data-mask-metric="income">
             <div class="summary-label"><span>本期收入</span><span>${isMetricHidden('income') ? '🙈' : ''}</span></div>
             <div class="summary-val num ${isMetricHidden('income') ? 'val-masked' : 'val-income'}">${formatMetricMoney(income, 'income')}</div>
@@ -1118,15 +1212,19 @@
             <div class="summary-val num ${isMetricHidden('savings') ? 'val-masked' : (savings >= 0 ? 'val-primary' : 'val-expense')}">${formatMetricMoney(savings, 'savings', true)}</div>
           </button>
         </div>
+      </div>`;
 
+    // Section B: Remaining Consumption Budget (ALWAYS OPEN & VISIBLE)
+    const budgetCardHtml = `
+      <div class="card">
         <div class="budget-head">
           <div>
             <div class="budget-rem-label">
               <span>${b.remaining >= 0 ? '餘下消費 Budget' : '超出消費 Budget'}</span>
               <span class="scope-pill">${b.mode === 'percent' ? `可動用 ${b.percent}%` : '固定上限'} · ${esc(b.scopeLabel)}</span>
             </div>
-            <div class="budget-rem-val num ${hideAll ? 'val-masked' : (b.status === 'over' ? 'val-expense' : b.status === 'warn' ? 'val-warning' : 'val-primary')}">
-              ${hideAll ? `${CURRENCY} ••••` : formatMoney(Math.abs(b.remaining))}
+            <div class="budget-rem-val num ${b.status === 'over' ? 'val-expense' : b.status === 'warn' ? 'val-warning' : 'val-primary'}">
+              ${formatMoney(Math.abs(b.remaining))}
             </div>
           </div>
           <button class="budget-edit-btn" id="inline-budget-btn" type="button">設定 Budget</button>
@@ -1139,9 +1237,9 @@
         </div>
 
         <div class="budget-foot num">
-          <span>已用 ${hideAll ? '••••' : formatMoney(b.spent)} / ${hideAll ? '••••' : formatMoney(b.limit)}（${Math.round(b.pct)}%）</span>
+          <span>已用 ${formatMoney(b.spent)} / ${formatMoney(b.limit)}（${Math.round(b.pct)}%）</span>
           ${b.daysLeft !== null
-            ? `<span>剩 ${b.daysLeft} 天 · 日均可用 ${hideAll ? '••••' : formatMoney(b.dailyAllowance)}</span>`
+            ? `<span>剩 ${b.daysLeft} 天 · 日均可用 ${formatMoney(b.dailyAllowance)}</span>`
             : `<span>非當期週期</span>`}
         </div>
         ${budgetBanner}
@@ -1209,8 +1307,13 @@
         }
       }
 
+      const octBtnText = oct.topupTotal > 0
+        ? `🟡 八達通增值 ${formatMoney(oct.topupTotal)} → 交通 ${formatMoney(oct.residualTransport)}`
+        : '🟡 八達通自動增值（倒推交通費）';
+
       bodyHtml = `
         <div class="chip-row">
+          <button class="chip" id="l-octopus-btn" type="button" style="border-color:rgba(196,118,10,0.35);background:var(--warning-soft);color:var(--warning)">${esc(octBtnText)}</button>
           ${filters.map((f) => `<button class="chip ${ui.ledgerFilter === f.id ? 'active' : ''}" data-filter="${f.id}" type="button">${esc(f.label)}</button>`).join('')}
         </div>
         ${listHtml}
@@ -1234,7 +1337,8 @@
           : `<span class="card-hint">出糧日 ${state.cycleStartDay} 號</span>`}
       </div>
 
-      ${overviewHtml}
+      ${dashboardSectionHtml}
+      ${budgetCardHtml}
 
       <div class="segmented" style="margin-bottom:11px">
         <button type="button" class="${ui.ledgerMode === 'list' ? 'active' : ''}" data-lmode="list">📋 明細清單</button>
@@ -1271,6 +1375,9 @@
 
     const bBtn = document.getElementById('inline-budget-btn');
     if (bBtn) bBtn.addEventListener('click', openBudgetSheet);
+
+    const octBtn = document.getElementById('l-octopus-btn');
+    if (octBtn) octBtn.addEventListener('click', openOctopusSheet);
 
     container.querySelectorAll('[data-lmode]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1626,77 +1733,190 @@
   function renderSavings() {
     const container = document.getElementById('view-savings');
     const todayC = getTodayCycleYM();
-    const tl = getSavingsTimeline(todayC);
-    const cycles = tl.cycles;
-    const cur = cycles[cycles.length - 1] || { income: 0, investment: 0, expense: 0, savings: 0, cumulativeSavings: tl.initialSavings };
-    const savRate = cur.income > 0 ? round2((cur.savings / cur.income) * 100) : 0;
-    const invRate = cur.income > 0 ? round2((cur.investment / cur.income) * 100) : 0;
+    const { y: curYear, m: curMonth } = parseYM(todayC);
+    const fullTl = getSavingsTimeline(todayC);
     const hideAll = Boolean(state.uiPrefs.hideAmounts);
     const maskSav = isMetricHidden('savings');
     const maskInv = isMetricHidden('investment');
 
-    const chartSlice = [];
-    for (let i = ui.savingsRange - 1; i >= 0; i--) {
-      const c = addMonths(todayC, -i);
-      const found = cycles.find((x) => x.cycleYM === c);
-      chartSlice.push(found || { cycleYM: c, income: 0, investment: 0, expense: 0, savings: 0, cumulativeSavings: tl.initialSavings });
+    let viewTitle = '';
+    let viewSub = '';
+    let heroSavings = 0;
+    let heroInvestment = 0;
+    let heroWealth = 0;
+    let displayCycles = [];
+    let chartSlice = [];
+    let tableCumColTitle = '累積儲蓄';
+    let showInitBtn = false;
+    let showRangeBtns = false;
+
+    if (ui.savingsMode === 'ytd') {
+      // 今年 YTD：1 月至本月週期（從 0 起計今年累積）
+      let runSav = 0, runInv = 0;
+      for (let m = 1; m <= curMonth; m++) {
+        const c = formatYM(curYear, m);
+        const t = getCycleTotals(c);
+        runSav = round2(runSav + t.savings);
+        runInv = round2(runInv + t.investment);
+        displayCycles.push({
+          cycleYM: c,
+          income: t.income,
+          investment: t.investment,
+          expense: t.expense,
+          savings: t.savings,
+          cumulativeSavings: runSav,
+          cumulativeInvestment: runInv
+        });
+      }
+      heroSavings = runSav;
+      heroInvestment = runInv;
+      heroWealth = round2(runSav + runInv);
+      chartSlice = displayCycles;
+      viewTitle = `${curYear} 年 YTD 累積儲蓄（1–${curMonth} 月週期）`;
+      viewSub = '只計算今年至今的純淨儲蓄（不含往年結餘）';
+      tableCumColTitle = 'YTD 累積';
+    } else if (ui.savingsMode === 'year') {
+      // 按年份：選定年份全年 12 個週期
+      const yr = ui.savingsYear || curYear;
+      let runSav = 0, runInv = 0;
+      for (let m = 1; m <= 12; m++) {
+        const c = formatYM(yr, m);
+        const t = getCycleTotals(c);
+        runSav = round2(runSav + t.savings);
+        runInv = round2(runInv + t.investment);
+        displayCycles.push({
+          cycleYM: c,
+          income: t.income,
+          investment: t.investment,
+          expense: t.expense,
+          savings: t.savings,
+          cumulativeSavings: runSav,
+          cumulativeInvestment: runInv
+        });
+      }
+      heroSavings = runSav;
+      heroInvestment = runInv;
+      heroWealth = round2(runSav + runInv);
+      chartSlice = displayCycles;
+      viewTitle = `${yr} 全年累積儲蓄（1–12 月週期）`;
+      viewSub = `${yr} 年內所有週期（收入 − 投資 − 支出）合計`;
+      tableCumColTitle = `${yr} 累積`;
+    } else {
+      // 總累積：期初結餘 + 歷年至今全部週期
+      displayCycles = fullTl.cycles;
+      heroSavings = fullTl.totalSavings;
+      heroInvestment = fullTl.totalInvestment;
+      heroWealth = fullTl.totalWealth;
+      for (let i = ui.savingsRange - 1; i >= 0; i--) {
+        const c = addMonths(todayC, -i);
+        const found = displayCycles.find((x) => x.cycleYM === c);
+        chartSlice.push(found || { cycleYM: c, income: 0, investment: 0, expense: 0, savings: 0, cumulativeSavings: fullTl.initialSavings });
+      }
+      viewTitle = `總累積儲蓄（截至 ${formatCycleTitle(todayC)}）`;
+      viewSub = maskSav
+        ? '期初及累積金額已隱藏'
+        : `期初 ${formatMoney(fullTl.initialSavings)} + 記帳餘下 ${formatMoney(round2(fullTl.totalSavings - fullTl.initialSavings), true)}`;
+      tableCumColTitle = '總累積';
+      showInitBtn = true;
+      showRangeBtns = true;
     }
 
+    const sumIncome = round2(displayCycles.reduce((s, c) => s + c.income, 0));
+    const sumExpense = round2(displayCycles.reduce((s, c) => s + c.expense, 0));
+    const sumInvest = round2(displayCycles.reduce((s, c) => s + c.investment, 0));
+    const sumSav = round2(displayCycles.reduce((s, c) => s + c.savings, 0));
+    const periodSavRate = sumIncome > 0 ? round2((sumSav / sumIncome) * 100) : 0;
+    const periodInvRate = sumIncome > 0 ? round2((sumInvest / sumIncome) * 100) : 0;
+    const curCycleObj = fullTl.cycles[fullTl.cycles.length - 1] || { income: 0, investment: 0, expense: 0, savings: 0 };
+
+    const yearNavHtml = ui.savingsMode === 'year' ? `
+      <div class="period-bar">
+        <div class="period-nav">
+          <button type="button" id="sav-prev-yr" aria-label="上一年">‹</button>
+          <div class="period-label-wrap">
+            <div class="period-label num">${ui.savingsYear} 年</div>
+            <div class="period-range num">1 月至 12 月週期</div>
+          </div>
+          <button type="button" id="sav-next-yr" aria-label="下一年">›</button>
+        </div>
+        ${ui.savingsYear !== curYear ? `<button class="today-chip" id="sav-cur-yr" type="button">返回今年</button>` : `<span class="card-hint">全年檢視</span>`}
+      </div>` : '';
+
     container.innerHTML = `
+      <div class="segmented" style="margin-bottom:11px">
+        <button type="button" class="${ui.savingsMode === 'ytd' ? 'active' : ''}" data-smode="ytd">今年 YTD</button>
+        <button type="button" class="${ui.savingsMode === 'all' ? 'active' : ''}" data-smode="all">總累積</button>
+        <button type="button" class="${ui.savingsMode === 'year' ? 'active' : ''}" data-smode="year">按年份</button>
+      </div>
+
+      ${yearNavHtml}
+
       <div class="savings-hero">
         <div class="savings-hero-top">
-          <span style="font-size:12.5px;font-weight:700;opacity:0.9">總累積儲蓄（截至 ${formatCycleTitle(todayC)}）</span>
+          <span style="font-size:12.5px;font-weight:700;opacity:0.92">${esc(viewTitle)}</span>
           <div style="display:flex;gap:6px;align-items:center">
             <span class="savings-formula">儲蓄 = 收入 − 投資 − 支出</span>
             <button class="savings-init-btn" id="sav-toggle-mask" type="button">${hideAll ? '🙈 顯示' : '👁️ 隱藏'}</button>
           </div>
         </div>
-        <div class="savings-total-val num">${maskSav ? `${CURRENCY} ••••` : formatMoney(tl.totalSavings)}</div>
+        <div class="savings-total-val num">${maskSav ? `${CURRENCY} ••••` : formatMoney(heroSavings, ui.savingsMode !== 'all')}</div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;font-size:12px;opacity:0.88">
-          <span class="num">${maskSav ? '期初及累積金額已隱藏' : `期初 ${formatMoney(tl.initialSavings)} + 記帳餘下 ${formatMoney(round2(tl.totalSavings - tl.initialSavings), true)}`}</span>
-          <button class="savings-init-btn" id="sav-edit-init" type="button">設定期初</button>
+          <span class="num">${esc(viewSub)}</span>
+          ${showInitBtn ? `<button class="savings-init-btn" id="sav-edit-init" type="button">設定期初</button>` : ''}
         </div>
         <div class="savings-hero-split num">
           <div>
-            <span style="opacity:0.8">累積投資投入（ETF/年金/撥備）</span>
-            <strong>${maskInv ? `${CURRENCY} ••••` : formatMoney(tl.totalInvestment)}</strong>
+            <span style="opacity:0.8">${ui.savingsMode === 'ytd' ? '今年 YTD 累積投資' : ui.savingsMode === 'year' ? `${ui.savingsYear} 累積投資` : '歷年累積投資投入'}</span>
+            <strong>${maskInv ? `${CURRENCY} ••••` : formatMoney(heroInvestment)}</strong>
           </div>
           <div>
-            <span style="opacity:0.8">累積儲蓄 + 投資總額</span>
-            <strong>${(maskSav || maskInv) ? `${CURRENCY} ••••` : formatMoney(tl.totalWealth)}</strong>
+            <span style="opacity:0.8">${ui.savingsMode === 'ytd' ? '今年 YTD 儲蓄 + 投資' : ui.savingsMode === 'year' ? `${ui.savingsYear} 儲蓄 + 投資` : '總財富累積（儲蓄 + 投資）'}</span>
+            <strong>${(maskSav || maskInv) ? `${CURRENCY} ••••` : formatMoney(heroWealth)}</strong>
           </div>
         </div>
       </div>
 
       <div class="kpi-grid-4">
-        <button type="button" class="kpi-tile" data-mask-metric="savings">
-          <div class="kpi-label"><span>本期餘下儲蓄</span><span>${maskSav ? '🙈' : ''}</span></div>
-          <div class="kpi-val num ${maskSav ? 'val-masked' : (cur.savings >= 0 ? 'val-income' : 'val-expense')}">${formatMetricMoney(cur.savings, 'savings', true)}</div>
-        </button>
-        <button type="button" class="kpi-tile" data-mask-metric="investment">
-          <div class="kpi-label"><span>本期投資投入</span><span>${maskInv ? '🙈' : ''}</span></div>
-          <div class="kpi-val num ${maskInv ? 'val-masked' : 'val-invest'}">${formatMetricMoney(cur.investment, 'investment')}</div>
-        </button>
+        ${ui.savingsMode === 'year' ? `
+          <button type="button" class="kpi-tile" data-mask-metric="income">
+            <div class="kpi-label"><span>${ui.savingsYear} 總收入</span><span>${isMetricHidden('income') ? '🙈' : ''}</span></div>
+            <div class="kpi-val num ${isMetricHidden('income') ? 'val-masked' : 'val-income'}">${formatMetricMoney(sumIncome, 'income')}</div>
+          </button>
+          <button type="button" class="kpi-tile" data-mask-metric="expense">
+            <div class="kpi-label"><span>${ui.savingsYear} 總支出</span><span>${isMetricHidden('expense') ? '🙈' : ''}</span></div>
+            <div class="kpi-val num ${isMetricHidden('expense') ? 'val-masked' : 'val-expense'}">${formatMetricMoney(sumExpense, 'expense')}</div>
+          </button>
+        ` : `
+          <button type="button" class="kpi-tile" data-mask-metric="savings">
+            <div class="kpi-label"><span>本期餘下儲蓄</span><span>${maskSav ? '🙈' : ''}</span></div>
+            <div class="kpi-val num ${maskSav ? 'val-masked' : (curCycleObj.savings >= 0 ? 'val-income' : 'val-expense')}">${formatMetricMoney(curCycleObj.savings, 'savings', true)}</div>
+          </button>
+          <button type="button" class="kpi-tile" data-mask-metric="investment">
+            <div class="kpi-label"><span>本期投資投入</span><span>${maskInv ? '🙈' : ''}</span></div>
+            <div class="kpi-val num ${maskInv ? 'val-masked' : 'val-invest'}">${formatMetricMoney(curCycleObj.investment, 'investment')}</div>
+          </button>
+        `}
         <div class="kpi-tile">
-          <div class="kpi-label"><span>本期儲蓄率</span></div>
-          <div class="kpi-val num ${savRate >= 0 ? 'val-primary' : 'val-expense'}">${savRate}%</div>
+          <div class="kpi-label"><span>${ui.savingsMode === 'ytd' ? '今年 YTD 儲蓄率' : ui.savingsMode === 'year' ? `${ui.savingsYear} 儲蓄率` : '歷年平均儲蓄率'}</span></div>
+          <div class="kpi-val num ${periodSavRate >= 0 ? 'val-primary' : 'val-expense'}">${periodSavRate}%</div>
         </div>
         <div class="kpi-tile">
-          <div class="kpi-label"><span>本期投資率</span></div>
-          <div class="kpi-val num val-invest">${invRate}%</div>
+          <div class="kpi-label"><span>${ui.savingsMode === 'ytd' ? '今年 YTD 投資率' : ui.savingsMode === 'year' ? `${ui.savingsYear} 投資率` : '歷年平均投資率'}</span></div>
+          <div class="kpi-val num val-invest">${periodInvRate}%</div>
         </div>
       </div>
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">每期餘下 & 累積儲蓄走勢</h2>
-          <div class="pill-grid">
-            <button class="btn btn-sm ${ui.savingsRange === 6 ? 'btn-primary' : 'btn-secondary'}" data-sr="6" type="button">近 6 期</button>
-            <button class="btn btn-sm ${ui.savingsRange === 12 ? 'btn-primary' : 'btn-secondary'}" data-sr="12" type="button">近 12 期</button>
-          </div>
+          <h2 class="card-title">${ui.savingsMode === 'ytd' ? `${curYear} YTD 儲蓄走勢` : ui.savingsMode === 'year' ? `${ui.savingsYear} 全年儲蓄走勢` : '每期餘下 & 總累積走勢'}</h2>
+          ${showRangeBtns ? `
+            <div class="pill-grid">
+              <button class="btn btn-sm ${ui.savingsRange === 6 ? 'btn-primary' : 'btn-secondary'}" data-sr="6" type="button">近 6 期</button>
+              <button class="btn btn-sm ${ui.savingsRange === 12 ? 'btn-primary' : 'btn-secondary'}" data-sr="12" type="button">近 12 期</button>
+            </div>` : `<span class="card-hint">${chartSlice.length} 個週期</span>`}
         </div>
         <div class="chart-legend">
-          <span class="legend-item"><span class="legend-dot" style="background:var(--primary)"></span>累積儲蓄折線</span>
+          <span class="legend-item"><span class="legend-dot" style="background:var(--primary)"></span>${esc(tableCumColTitle)}折線</span>
           <span class="legend-item"><span class="legend-dot" style="background:var(--income);opacity:0.45"></span>當期餘下儲蓄</span>
           <span class="legend-item"><span class="legend-dot" style="background:var(--expense);opacity:0.45"></span>當期透支</span>
         </div>
@@ -1717,11 +1937,11 @@
                 <th>投資</th>
                 <th>支出</th>
                 <th>餘下儲蓄</th>
-                <th>累積儲蓄</th>
+                <th>${esc(tableCumColTitle)}</th>
               </tr>
             </thead>
             <tbody>
-              ${[...cycles].reverse().map((m) => `
+              ${[...displayCycles].reverse().map((m) => `
                 <tr>
                   <td><strong>${m.cycleYM}</strong></td>
                   <td class="val-income">${hideAll ? '••••' : formatMoney(m.income)}</td>
@@ -1736,8 +1956,21 @@
       </div>
     `;
 
+    container.querySelectorAll('[data-smode]').forEach((b) => b.addEventListener('click', () => {
+      ui.savingsMode = b.dataset.smode;
+      renderSavings();
+    }));
+
+    const prevYr = document.getElementById('sav-prev-yr');
+    if (prevYr) prevYr.addEventListener('click', () => { ui.savingsYear -= 1; renderSavings(); });
+    const nextYr = document.getElementById('sav-next-yr');
+    if (nextYr) nextYr.addEventListener('click', () => { ui.savingsYear += 1; renderSavings(); });
+    const curYrBtn = document.getElementById('sav-cur-yr');
+    if (curYrBtn) curYrBtn.addEventListener('click', () => { ui.savingsYear = curYear; renderSavings(); });
+
     document.getElementById('sav-toggle-mask').addEventListener('click', toggleMasterHideAmounts);
-    document.getElementById('sav-edit-init').addEventListener('click', openInitialSavingsSheet);
+    const initBtn = document.getElementById('sav-edit-init');
+    if (initBtn) initBtn.addEventListener('click', openInitialSavingsSheet);
     container.querySelectorAll('[data-mask-metric]').forEach((tile) => {
       tile.addEventListener('click', () => toggleSingleMetricHide(tile.dataset.maskMetric));
     });
@@ -1749,21 +1982,24 @@
     const container = document.getElementById('view-settings');
     const todayC = getTodayCycleYM();
     const curBudget = getCycleBudgetStats(todayC);
-    const incFixed = !state.budget.excludeFixed;
-    const incAmort = !state.budget.excludeAmortized;
+    const oct = getCycleOctopusStats(todayC);
+    const isPercent = state.budget.mode === 'percent';
+    const eff = getEffectiveBudgetExclusions(state.budget);
+    const incFixed = !eff.excludeFixed;
+    const incAmort = !eff.excludeAmortized;
 
     container.innerHTML = `
       <div class="card" style="background:linear-gradient(135deg, #1E3A5F 0%, #2B5282 100%);color:#FFFFFF">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
           <div>
             <div style="font-weight:800;font-size:15px">📖 新手圖文教學（附實機截圖）</div>
-            <div style="font-size:12px;opacity:0.88;margin-top:2px">1 分鐘睇明週期、自動重複、Budget 與 iPhone 安裝</div>
+            <div style="font-size:12px;opacity:0.88;margin-top:2px">1 分鐘睇明週期、八達通自動增值、Budget 與安裝</div>
           </div>
           <button type="button" class="onboard-cta" id="st-open-tut">打開教學</button>
         </div>
       </div>
 
-      <div class="settings-group-title">記帳週期與消費 Budget</div>
+      <div class="settings-group-title">記帳週期、消費 Budget 與八達通</div>
       <div class="card">
         <div class="settings-row">
           <div class="settings-row-main">
@@ -1775,34 +2011,43 @@
         <div class="settings-row">
           <div class="settings-row-main">
             <div class="settings-row-title">消費 Budget 上限設定</div>
-            <div class="settings-row-sub num">${state.budget.mode === 'percent' ? `扣起投資及固定開支後 × ${state.budget.percentOfDisposable}% = ${formatMoney(curBudget.limit)}` : `固定上限 ${formatMoney(state.budget.monthlyAmount)}`}</div>
+            <div class="settings-row-sub num">${isPercent ? `扣起投資及固定開支後 × ${state.budget.percentOfDisposable}% = ${formatMoney(curBudget.limit)}` : `自訂固定上限 ${formatMoney(state.budget.monthlyAmount)}`}</div>
           </div>
           <button class="btn btn-sm btn-secondary" id="st-budget-btn" type="button">修改</button>
         </div>
-
         <div class="settings-row">
           <div class="settings-row-main">
-            <div class="settings-row-title">
-              <span>計埋「每月固定開支」？</span>
-              <span class="tag ${incFixed ? 'tag-amort' : 'tag-fixed'}">${incFixed ? '一齊扣 Budget' : '唔計（只睇日常洗費）'}</span>
-            </div>
-            <div class="settings-row-sub">例如供樓、交租、家用、電話月費（預設關閉，等 Budget 專注管日常食買玩）</div>
+            <div class="settings-row-title">🟡 八達通自動增值（倒推交通費）</div>
+            <div class="settings-row-sub num">${oct.topupTotal > 0 ? `本期增值 ${formatMoney(oct.topupTotal)} − 已記食買 ${formatMoney(oct.nonTransportSpent)} = 交通 ${formatMoney(oct.residualTransport)}` : '記低自動增值，食飯照記，餘額自動計交通，零重複計數'}</div>
           </div>
-          <label class="switch"><input type="checkbox" id="st-inc-fixed" ${incFixed ? 'checked' : ''} /><span class="slider"></span></label>
+          <button class="btn btn-sm btn-secondary" id="st-octopus-btn" type="button">管理</button>
         </div>
 
-        <div class="settings-row">
-          <div class="settings-row-main">
-            <div class="settings-row-title">
-              <span>計埋「年度攤分大數」？</span>
-              <span class="tag ${incAmort ? 'tag-amort' : 'tag-fixed'}">${incAmort ? '一齊扣 Budget' : '唔計（大額年費另計）'}</span>
+        ${!isPercent ? `
+          <div class="settings-row">
+            <div class="settings-row-main">
+              <div class="settings-row-title">
+                <span>計埋「每月固定開支」？</span>
+                <span class="tag ${incFixed ? 'tag-amort' : 'tag-fixed'}">${incFixed ? '一齊扣 Budget' : '唔計（只睇日常洗費）'}</span>
+              </div>
+              <div class="settings-row-sub">例如供樓、交租、家用、電話月費（只於自訂固定金額模式適用）</div>
             </div>
-            <div class="settings-row-sub">例如年繳保險、交稅等按月除開嘅年費（預設關閉，唔影響每月零用額）</div>
-          </div>
-          <label class="switch"><input type="checkbox" id="st-inc-amort" ${incAmort ? 'checked' : ''} /><span class="slider"></span></label>
-        </div>
+            <label class="switch"><input type="checkbox" id="st-inc-fixed" ${incFixed ? 'checked' : ''} /><span class="slider"></span></label>
+          </div>` : ''}
 
-        <div class="plain-summary-box" style="margin-bottom:2px">${getPlainBudgetScopeSentence(incFixed, incAmort)}</div>
+        ${!(isPercent && state.budget.deductAmortizedFromBase) ? `
+          <div class="settings-row">
+            <div class="settings-row-main">
+              <div class="settings-row-title">
+                <span>計埋「年度攤分大數」？</span>
+                <span class="tag ${incAmort ? 'tag-amort' : 'tag-fixed'}">${incAmort ? '一齊扣 Budget' : '唔計（大額年費另計）'}</span>
+              </div>
+              <div class="settings-row-sub">例如年繳保險、交稅等按月除開嘅年費（預設關閉，唔影響每月零用額）</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="st-inc-amort" ${incAmort ? 'checked' : ''} /><span class="slider"></span></label>
+          </div>` : ''}
+
+        <div class="plain-summary-box" style="margin-bottom:2px">${getPlainBudgetScopeSentence(state.budget.mode, incFixed, incAmort, state.budget.deductAmortizedFromBase)}</div>
       </div>
 
       <div class="settings-group-title">每期固定自動入帳（支援期數／結束日期）</div>
@@ -1939,18 +2184,26 @@
     document.getElementById('st-open-tut').addEventListener('click', () => switchTab('tutorial'));
     document.getElementById('st-cycle-btn').addEventListener('click', openCycleSheet);
     document.getElementById('st-budget-btn').addEventListener('click', openBudgetSheet);
-    document.getElementById('st-inc-fixed').addEventListener('change', (e) => {
-      state.budget.excludeFixed = !e.target.checked;
-      saveState();
-      showToast(e.target.checked ? '已將每月固定開支計入 Budget' : '已設為唔計固定開支（只管日常洗費）');
-      renderSettings();
-    });
-    document.getElementById('st-inc-amort').addEventListener('change', (e) => {
-      state.budget.excludeAmortized = !e.target.checked;
-      saveState();
-      showToast(e.target.checked ? '已將年度攤分開支計入 Budget' : '已設為唔計年度攤分開支');
-      renderSettings();
-    });
+    document.getElementById('st-octopus-btn').addEventListener('click', openOctopusSheet);
+
+    const incFixedEl = document.getElementById('st-inc-fixed');
+    if (incFixedEl) {
+      incFixedEl.addEventListener('change', (e) => {
+        state.budget.excludeFixed = !e.target.checked;
+        saveState();
+        showToast(e.target.checked ? '已將每月固定開支計入 Budget' : '已設為唔計固定開支（只管日常洗費）');
+        renderSettings();
+      });
+    }
+    const incAmortEl = document.getElementById('st-inc-amort');
+    if (incAmortEl) {
+      incAmortEl.addEventListener('change', (e) => {
+        state.budget.excludeAmortized = !e.target.checked;
+        saveState();
+        showToast(e.target.checked ? '已將年度攤分開支計入 Budget' : '已設為唔計年度攤分開支');
+        renderSettings();
+      });
+    }
 
     document.getElementById('st-add-amo').addEventListener('click', () => openAddOrEditSheet({ initialType: 'expense', initialNature: 'amortized' }));
     document.getElementById('st-add-rec').addEventListener('click', () => openAddOrEditSheet({ initialType: 'investment', initialNature: 'fixed' }));
@@ -2004,21 +2257,21 @@
         points: [
           '<strong>自訂出糧週期</strong>：點右上角 <strong>「🗓️ 28日」</strong> 設定你每月的出糧日作為 Day 1（例：28 號出糧 → 自動計 28 號至下月 27 號為一期）。',
           '<strong>先投資、後儲蓄</strong>：主頁四格清楚列出「收入、投資（ETF／年金／撥備）、支出」，扣晒之後 <strong>餘下先計入真正儲蓄</strong>。',
-          '<strong>私隱 Hide 功能</strong>：搭車怕人睇到銀碼？點 <strong>「👁️ 隱藏數字」</strong>（或單獨點任何一格）即變 <code>HK$ ••••</code>；點 <strong>「▲ 收起」</strong> 更可摺疊整個看板。'
+          '<strong>私隱 Hide 唔影響 Budget</strong>：搭車怕人睇到銀碼？點 <strong>「👁️ 隱藏數字」</strong> 或 <strong>「▲ 收起」</strong> 即可收埋收支／儲蓄看板，而下方 <strong>「餘下消費 Budget」會長開顯示</strong>，隨時查仲有幾多零用錢！'
         ],
         ctaLabel: '👉 去主頁試下隱藏／改出糧日',
         action: () => { switchTab('ledger'); }
       },
       {
         key: 'add',
-        badge: 'STEP 2 · 極速入數・自動重複與攤分',
-        title: '3 秒記帳 ＋ 固定期數／結束日 ＋ 年度攤分',
+        badge: 'STEP 2 · 極速入數・自動重複・八達通倒推',
+        title: '3 秒記帳 ＋ 固定期數 ＋ 八達通自動增值倒推交通',
         img: TUTORIAL_IMAGES.step2,
         alt: '快速記帳面板與固定重複期數及結束日期設定截圖',
         points: [
           '<strong>內置計算機 ＋ 信用卡選擇</strong>：點底部中央 <strong>「＋」</strong> 即可記支出、投資或收入，並揀現金、八達通、轉數快或指定邊張信用卡。',
-          '<strong>固定自動入帳（支援期數／結束日）</strong>：月薪、月供 ETF、租約、24 個月寬頻合約可設每月自動入數，並自由揀 <strong>「♾️ 一直持續」</strong>、<strong>「🔢 指定期數（如 12 期）」</strong> 或 <strong>「📅 結束日期」</strong>。',
-          '<strong>年度大額攤分</strong>：年繳保險、交稅、年度扣稅年金，揀「攤分」輸入總金額同月數（如 12 期），系統自動除開每期入帳。'
+          '<strong>固定自動入帳 & 年度攤分</strong>：月薪、月供 ETF、租約可設 <strong>「♾️ 一直持續」</strong>、<strong>「🔢 指定期數」</strong> 或 <strong>「📅 結束日期」</strong>；年繳保險／交稅可揀「攤分」自動按月除開。',
+          '<strong>🟡 八達通自動增值（免逐程記車錢）</strong>：點主頁「🟡 八達通自動增值」入返增值額（如 $500），平時食飯買嘢照用「八達通」記帳，系統自動將 <code>增值總額 − 已記食買 = 交通費</code>，絕不重複計算！'
         ],
         ctaLabel: '👉 打開「＋」試下新增固定／攤分',
         action: () => { openAddOrEditSheet({ initialType: 'investment', initialNature: 'fixed' }); }
@@ -2030,8 +2283,8 @@
         img: TUTORIAL_IMAGES.step3,
         alt: '淺白易明版消費 Budget 設定面板截圖',
         points: [
-          '<strong>按收入比例自動計 (%)</strong>：自動用 <code>收入 − 投資 − 固定開支</code> 乘以你設定的百分比（如 65%）做今期消費 Budget，亦支援自訂固定金額。',
-          '<strong>超淺白開關</strong>：預設 <strong>只計日常食、買、玩、搭車</strong>（供樓交租、保險交稅唔會扣走你嘅零用額）；想一齊計晒亦只需啪開開關，下面有「白話總結」即時講明。',
+          '<strong>按收入比例自動計 (%)</strong>：自動用 <code>收入 − 投資 − 固定開支</code> 乘以你設定的百分比（如 65%）做今期消費 Budget；每月固定開支已自動先扣起，唔會重複計算，亦支援自訂固定金額 ($)。',
+          '<strong>超淺白總結</strong>：預設 <strong>專注管日常食、買、玩、搭車</strong>（供樓交租、保險交稅唔會扣走你嘅零用額），底部「白話總結」即時講明計法。',
           '<strong>日均可用提示</strong>：自動按今期剩餘日數計算「每日仲可以用幾多」，接近或超支即時變色提醒。'
         ],
         ctaLabel: '👉 試下設定消費 Budget',
@@ -2053,13 +2306,13 @@
       {
         key: 'calendar',
         badge: 'STEP 5 · 多週期圓餅圖 & 儲蓄走勢',
-        title: '每期／半年／全年圓餅圖 ＋ 信用卡統計',
+        title: '每期／半年／全年圓餅圖 ＋ YTD／總累積／按年儲蓄',
         img: TUTORIAL_IMAGES.step5,
         alt: '收支與投資圓餅圖及信用卡簽帳統計截圖',
         points: [
           '<strong>互動圓餅圖</strong>：在「圖表」頁切換 <strong>每週期／每半年／每年</strong>，分別檢視支出、投資、收入項目佔比；點扇區即展開細項清單。',
           '<strong>各張信用卡簽帳統計</strong>：自動統計現金、八達通同每張信用卡簽咗幾多錢、佔幾多 %。',
-          '<strong>累積財富追蹤</strong>：「儲蓄」頁同步展示 <strong>累積現金儲蓄折線圖</strong> 及 <strong>累積投資投入總額</strong>。'
+          '<strong>多視角儲蓄追蹤</strong>：「儲蓄」頁支援自由切換 <strong>今年 YTD</strong>、<strong>總累積（連期初）</strong> 或 <strong>按年份</strong> 檢視儲蓄及投資走勢。'
         ],
         ctaLabel: '👉 去「圖表」頁睇圓餅圖',
         action: () => { switchTab('dashboard'); }
@@ -2213,6 +2466,10 @@
       const base = Math.max(0, round2(curTotals.income - curTotals.investment - curTotals.fixedExpense - (deductAmort ? curTotals.amortizedExpense : 0)));
       const calcLimit = round2(base * (pct / 100));
       const targetSave = round2(base - calcLimit);
+      const showFixedToggle = mode === 'fixed';
+      const showAmortToggle = mode === 'fixed' || !deductAmort;
+      const effIncFixed = mode === 'percent' ? false : includeFixed;
+      const effIncAmort = (mode === 'percent' && deductAmort) ? false : includeAmortized;
 
       openSheet(`
         <div class="sheet-header">
@@ -2255,34 +2512,39 @@
         <div style="margin-top:8px;padding-top:10px;border-top:1px solid var(--border)">
           <div style="font-size:13px;font-weight:800;color:var(--primary);margin-bottom:4px">呢個 Budget 用嚟管邊啲開支？</div>
           <div class="card-hint" style="margin-bottom:8px;line-height:1.45">
-            🍜 <strong>日常洗費</strong>（食飯、搭車、買嘢、娛樂）<strong>一定會計入 Budget</strong>。<br/>
-            至於以下兩項固定大數，你可以自選計唔計入去：
+            🍜 <strong>日常洗費</strong>（食飯、搭車、買嘢、娛樂）<strong>一定會計入 Budget</strong>。
+            ${mode === 'percent'
+              ? '<br/>📌 由於「按收入比例 (%)」已先扣起每月固定開支，系統會自動唔重複計固定開支。'
+              : '<br/>至於以下兩項固定大數，你可以自選計唔計入去：'}
           </div>
 
-          <div class="settings-row">
-            <div class="settings-row-main">
-              <div class="settings-row-title">
-                <span>計埋「每月固定開支」？</span>
-                <span class="tag ${includeFixed ? 'tag-amort' : 'tag-fixed'}">${includeFixed ? '一齊扣 Budget' : '唔計（推薦）'}</span>
+          ${showFixedToggle ? `
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <div class="settings-row-title">
+                  <span>計埋「每月固定開支」？</span>
+                  <span class="tag ${includeFixed ? 'tag-amort' : 'tag-fixed'}">${includeFixed ? '一齊扣 Budget' : '唔計（推薦）'}</span>
+                </div>
+                <div class="settings-row-sub">例如供樓、交租、家用、電話月費。關閉時 Budget 只專注管你日常食買玩。</div>
               </div>
-              <div class="settings-row-sub">例如供樓、交租、家用、電話月費。關閉時 Budget 只專注管你日常食買玩。</div>
-              ${mode === 'percent' && includeFixed ? `<div class="plain-warn-box">💡 提示：上面計 % 時已經預先扣起咗固定開支；如果呢度又開「計埋」，供樓／交租就會扣兩次，建議關閉。</div>` : ''}
+              <label class="switch"><input type="checkbox" id="b-inc-fixed" ${includeFixed ? 'checked' : ''} /><span class="slider"></span></label>
             </div>
-            <label class="switch"><input type="checkbox" id="b-inc-fixed" ${includeFixed ? 'checked' : ''} /><span class="slider"></span></label>
-          </div>
+          ` : ''}
 
-          <div class="settings-row">
-            <div class="settings-row-main">
-              <div class="settings-row-title">
-                <span>計埋「年度攤分大數」？</span>
-                <span class="tag ${includeAmortized ? 'tag-amort' : 'tag-fixed'}">${includeAmortized ? '一齊扣 Budget' : '唔計（推薦）'}</span>
+          ${showAmortToggle ? `
+            <div class="settings-row">
+              <div class="settings-row-main">
+                <div class="settings-row-title">
+                  <span>計埋「年度攤分大數」？</span>
+                  <span class="tag ${includeAmortized ? 'tag-amort' : 'tag-fixed'}">${includeAmortized ? '一齊扣 Budget' : '唔計（推薦）'}</span>
+                </div>
+                <div class="settings-row-sub">例如年繳保險、交稅等按月除開嘅年費。關閉時唔會霸佔你每月日常零用額。</div>
               </div>
-              <div class="settings-row-sub">例如年繳保險、交稅等按月除開嘅年費。關閉時唔會霸佔你每月日常零用額。</div>
+              <label class="switch"><input type="checkbox" id="b-inc-amort" ${includeAmortized ? 'checked' : ''} /><span class="slider"></span></label>
             </div>
-            <label class="switch"><input type="checkbox" id="b-inc-amort" ${includeAmortized ? 'checked' : ''} /><span class="slider"></span></label>
-          </div>
+          ` : ''}
 
-          <div class="plain-summary-box" id="b-plain-sum">${getPlainBudgetScopeSentence(includeFixed, includeAmortized)}</div>
+          <div class="plain-summary-box" id="b-plain-sum">${getPlainBudgetScopeSentence(mode, effIncFixed, effIncAmort, deductAmort)}</div>
         </div>
 
         <button class="btn btn-primary btn-block" id="b-save" type="button">儲存 Budget 設定</button>
@@ -2303,8 +2565,10 @@
         const amtEl = panel.querySelector('#b-amt');
         if (amtEl) amtEl.addEventListener('input', (e) => { fixedAmt = Math.max(0, round2(Number(e.target.value) || 0)); });
 
-        panel.querySelector('#b-inc-fixed').addEventListener('change', (e) => { includeFixed = e.target.checked; draw(); });
-        panel.querySelector('#b-inc-amort').addEventListener('change', (e) => { includeAmortized = e.target.checked; draw(); });
+        const incFixedEl = panel.querySelector('#b-inc-fixed');
+        if (incFixedEl) incFixedEl.addEventListener('change', (e) => { includeFixed = e.target.checked; draw(); });
+        const incAmortEl = panel.querySelector('#b-inc-amort');
+        if (incAmortEl) incAmortEl.addEventListener('change', (e) => { includeAmortized = e.target.checked; draw(); });
 
         panel.querySelector('#b-save').addEventListener('click', () => {
           state.budget = {
@@ -2312,13 +2576,168 @@
             percentOfDisposable: pct,
             monthlyAmount: fixedAmt,
             deductAmortizedFromBase: deductAmort,
-            excludeFixed: !includeFixed,
-            excludeAmortized: !includeAmortized
+            excludeFixed: mode === 'percent' ? true : !includeFixed,
+            excludeAmortized: (mode === 'percent' && deductAmort) ? true : !includeAmortized
           };
           saveState();
           closeSheet();
           showToast(mode === 'percent' ? `已設定 Budget 為可動用金額 ${pct}%` : `已設定固定 Budget ${formatMoney(fixedAmt)}`);
           renderAll();
+        });
+      });
+    };
+    draw();
+  }
+
+  function openOctopusSheet() {
+    const initCycle = ui.selectedCycle;
+    const initBounds = getCycleBounds(initCycle, state.cycleStartDay);
+    const today = getTodayDateStr();
+    let draftAmt = 500;
+    let draftDate = (today >= initBounds.start && today <= initBounds.end) ? today : initBounds.start;
+    let draftCardId = state.creditCards[0]?.id || '';
+    let draftNote = '八達通自動增值';
+
+    const draw = () => {
+      const cycleYM = ui.selectedCycle;
+      const oct = getCycleOctopusStats(cycleYM);
+      openSheet(`
+        <div class="sheet-header">
+          <h2 class="sheet-title">🟡 八達通自動增值（倒推交通費）</h2>
+          <button class="sheet-close" type="button" data-close-sheet>✕</button>
+        </div>
+
+        <div class="budget-formula-line num" style="margin-bottom:12px">
+          <div style="font-size:11px;font-weight:700;color:var(--primary);margin-bottom:6px">
+            ${esc(cycleYM)} 週期（${esc(formatCycleRange(cycleYM))}）自動對數
+          </div>
+          <div style="display:flex;justify-content:space-between;margin-bottom:3px">
+            <span>本期自動增值總額（${oct.topups.length} 次）</span>
+            <strong>${formatMoney(oct.topupTotal)}</strong>
+          </div>
+          <div style="display:flex;justify-content:space-between;margin-bottom:3px;color:var(--text-secondary)">
+            <span>− 已記八達通「食飯／購物等」支出</span>
+            <span>−${formatMoney(oct.nonTransportSpent)}</span>
+          </div>
+          ${oct.manualTransportSpent > 0 ? `
+            <div style="display:flex;justify-content:space-between;margin-bottom:3px;color:var(--text-secondary)">
+              <span>− 已手動記八達通「交通」</span>
+              <span>−${formatMoney(oct.manualTransportSpent)}</span>
+            </div>
+          ` : ''}
+          <div style="display:flex;justify-content:space-between;padding-top:6px;margin-top:4px;border-top:1px dashed var(--border-strong);font-size:13px">
+            <strong>＝ 自動倒推本期「🚇 交通費」</strong>
+            <strong style="color:var(--primary)">${formatMoney(oct.residualTransport)}</strong>
+          </div>
+          ${oct.overNonTransport > 0 ? `
+            <div class="plain-warn-box" style="margin-top:8px">
+              ⚠️ 本期已記八達通消費比自動增值總額多出 ${formatMoney(oct.overNonTransport)}（可能用咗原本餘額）；自動倒推交通費會以 HK$0 計算，唔會變負數。
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="card" style="padding:12px;margin-bottom:12px;background:var(--surface-soft);border-style:dashed">
+          <div style="font-size:13px;font-weight:800;color:var(--primary);margin-bottom:8px">＋ 記錄一次自動增值</div>
+          <div class="pill-grid" style="grid-template-columns:repeat(3,1fr);margin-bottom:10px">
+            ${[250, 500, 1000].map((v) => `<button type="button" class="btn btn-sm ${Number(draftAmt) === v ? 'btn-primary' : 'btn-secondary'}" data-oct-amt="${v}">$${v}</button>`).join('')}
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label">增值金額（${CURRENCY}）</label>
+              <input class="input num" id="oct-amt" type="number" min="1" step="50" value="${draftAmt}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">增值日期</label>
+              <input class="input num" id="oct-date" type="date" value="${esc(draftDate)}" />
+            </div>
+          </div>
+          ${state.creditCards.length > 0 ? `
+            <div class="form-group">
+              <label class="form-label">掛鉤信用卡（可選，方便日後查卡數）</label>
+              <select class="select" id="oct-card">
+                <option value="">不指定 / 銀行戶口</option>
+                ${state.creditCards.map((c) => `<option value="${esc(c.id)}" ${draftCardId === c.id ? 'selected' : ''}>💳 ${esc(c.name)}</option>`).join('')}
+              </select>
+            </div>
+          ` : ''}
+          <div class="form-group" style="margin-bottom:10px">
+            <label class="form-label">備註</label>
+            <input class="input" id="oct-note" type="text" value="${esc(draftNote)}" placeholder="例：自動增值 AAVS" />
+          </div>
+          <button type="button" class="btn btn-primary btn-block btn-sm" id="oct-add-btn">＋ 加入增值紀錄</button>
+        </div>
+
+        <div style="margin-bottom:12px">
+          <div style="font-size:12px;font-weight:800;color:var(--text-secondary);margin-bottom:6px">
+            本期（${esc(cycleYM)}）自動增值紀錄
+          </div>
+          ${oct.topups.length === 0 ? `
+            <div class="card-hint" style="padding:10px 0">本期未有八達通自動增值紀錄。收到銀行／八達通自動增值通知時入返一筆就搞掂！</div>
+          ` : oct.topups.map((o) => {
+            const linkedCard = o.cardId ? state.creditCards.find((c) => c.id === o.cardId) : null;
+            return `
+              <div class="settings-row">
+                <div class="settings-row-main">
+                  <div class="settings-row-title">
+                    <span>🟡 ${formatMoney(o.amount)}</span>
+                    ${linkedCard ? `<span class="tag tag-card">💳 ${esc(linkedCard.name)}</span>` : ''}
+                  </div>
+                  <div class="settings-row-sub num">${esc(o.date)}${o.note ? ` · ${esc(o.note)}` : ''}</div>
+                </div>
+                <button type="button" class="btn btn-sm btn-danger" data-del-oct="${esc(o.id)}">刪除</button>
+              </div>`;
+          }).join('')}
+        </div>
+
+        <div class="plain-summary-box" style="margin-top:0">
+          💡 <strong>點解咁計最準又唔會重複？</strong><br/>
+          1. 每次自動增值（如 $500）只記喺呢度，<strong>唔好</strong>當一般支出入帳。<br/>
+          2. 平時搭港鐵、巴士 <strong>完全唔使逐程記</strong>！<br/>
+          3. 淨係用八達通<strong>食飯、買嘢</strong>時，照常按「＋」記帳並揀付款方式「<strong>八達通</strong>」——系統會自動由增值總額扣走食買部分，淨低差額自動變成今期「🚇 交通費」！
+        </div>
+      `, (panel) => {
+        panel.querySelectorAll('[data-oct-amt]').forEach((b) => b.addEventListener('click', () => {
+          draftAmt = Number(b.dataset.octAmt);
+          draw();
+        }));
+        const amtEl = panel.querySelector('#oct-amt');
+        if (amtEl) amtEl.addEventListener('input', (e) => { draftAmt = Number(e.target.value) || 0; });
+        const dateEl = panel.querySelector('#oct-date');
+        if (dateEl) dateEl.addEventListener('change', (e) => { draftDate = e.target.value; });
+        const cardEl = panel.querySelector('#oct-card');
+        if (cardEl) cardEl.addEventListener('change', (e) => { draftCardId = e.target.value; });
+        const noteEl = panel.querySelector('#oct-note');
+        if (noteEl) noteEl.addEventListener('input', (e) => { draftNote = e.target.value; });
+
+        panel.querySelector('#oct-add-btn').addEventListener('click', () => {
+          const amt = round2(Number(panel.querySelector('#oct-amt').value) || 0);
+          if (amt <= 0) { showToast('請輸入大於 0 的增值金額', 'warn'); return; }
+          const dt = panel.querySelector('#oct-date').value || draftDate;
+          const note = (panel.querySelector('#oct-note').value || '').trim() || '八達通自動增值';
+          const cardId = panel.querySelector('#oct-card') ? (panel.querySelector('#oct-card').value || null) : null;
+          if (!Array.isArray(state.octopusTopups)) state.octopusTopups = [];
+          state.octopusTopups.push({
+            id: uid('oct'),
+            date: dt,
+            amount: amt,
+            cardId,
+            note
+          });
+          saveState();
+          ui.selectedCycle = getCycleForDate(dt, state.cycleStartDay);
+          renderAll();
+          showToast(`已記八達通自動增值 ${formatMoney(amt)}，已自動更新交通費`);
+          draw();
+        });
+
+        panel.querySelectorAll('[data-del-oct]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.octopusTopups = (state.octopusTopups || []).filter((o) => o.id !== btn.dataset.delOct);
+            saveState();
+            renderAll();
+            showToast('已刪除該筆自動增值');
+            draw();
+          });
         });
       });
     };
@@ -2990,8 +3409,16 @@
     switchTab,
     openAddOrEditSheet,
     openBudgetSheet,
+    openOctopusSheet,
     closeSheet,
-    setLedgerMode: (m) => { ui.ledgerMode = m; renderLedger(); }
+    setLedgerMode: (m) => { ui.ledgerMode = m; renderLedger(); },
+    loadDemoData: () => {
+      state = createDemoState();
+      saveState();
+      ui.selectedCycle = getTodayCycleYM();
+      ui.dashCycle = ui.selectedCycle;
+      renderAll();
+    }
   };
 
   document.querySelectorAll('.tab-btn').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
