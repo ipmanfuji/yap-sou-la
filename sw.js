@@ -1,9 +1,9 @@
-const CACHE_NAME = 'yap-sou-la-pwa-v10';
+const CACHE_NAME = 'yap-sou-la-pwa-v11';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css',
-  './app.js',
+  './styles.css?v=11',
+  './app.js?v=11',
   './manifest.webmanifest',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',
@@ -16,7 +16,17 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)));
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.all(
+        ASSETS.map((url) =>
+          fetch(new Request(url, { cache: 'reload' }))
+            .then((res) => (res && res.ok ? cache.put(url, res) : null))
+            .catch(() => null)
+        )
+      )
+    )
+  );
   self.skipWaiting();
 });
 
@@ -29,11 +39,11 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Network-first with offline cache fallback so updates apply immediately while staying 100% offline-capable
+// Network-first with HTTP cache revalidation so iOS PWA picks up updates immediately while staying offline-capable
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-cache' })
       .then((res) => {
         if (res && res.status === 200 && res.type === 'basic') {
           const copy = res.clone();
