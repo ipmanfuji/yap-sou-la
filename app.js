@@ -2,6 +2,7 @@
   'use strict';
 
   const STORAGE_KEY = 'yap_sou_la_v4';
+  const APP_VERSION = 'v12';
   const CURRENCY = 'HK$';
 
   const TUTORIAL_IMAGES = {
@@ -351,9 +352,9 @@
         excludeAmortized: true
       };
     }
-    const multiFamilyIcons = new Set(['👨‍👩‍👧', '👨‍👩‍👦', '👨‍👩‍👧‍👦', '👨‍👩‍👦‍👦', '👪', '👩‍👩‍👦', '👨‍👨‍👦']);
+    const multiFamilyIcons = new Set(['👨‍👩‍👧', '👨‍👩‍👦', '👨‍👩‍👧‍👦', '👨‍👩‍👦‍👦', '👪', '👩‍👩‍👦', '👨‍👨‍👦', '👨👩👧', '👨👩👦', '👨👩👧👦']);
     for (const c of st.expenseCategories) {
-      if (c && (multiFamilyIcons.has(c.icon) || (c.id === 'exp_family' && typeof c.icon === 'string' && c.icon.includes('\u200d')))) {
+      if (c && (multiFamilyIcons.has(c.icon) || (c.id === 'exp_family' && typeof c.icon === 'string' && (c.icon.includes('\u200d') || c.icon.includes('👨') || c.icon.includes('👩'))))) {
         c.icon = '🧑';
       }
     }
@@ -2275,6 +2276,20 @@
     document.getElementById('st-json').addEventListener('click', exportJSON);
     document.getElementById('st-import').addEventListener('click', () => document.getElementById('import-file-input').click());
     document.getElementById('st-paste-import').addEventListener('click', openPasteImportSheet);
+    document.getElementById('st-force-update').addEventListener('click', async () => {
+      showToast('正在檢查並下載最新版本...');
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.update().catch(() => {})));
+        }
+      } catch {}
+      window.location.reload();
+    });
     document.getElementById('st-clear').addEventListener('click', () => {
       if (!confirm('確定清空所有試玩資料，由零開始記帳？')) return;
       state = createEmptyState(); saveState();
@@ -3500,7 +3515,7 @@
 
     // Sanitize invisible chars and iOS Smart Punctuation (em-dash / en-dash)
     let cleaned = raw
-      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/[\u200B\u200C\uFEFF]/g, '')
       .replace(/\u2014/g, '--')
       .replace(/\u2013/g, '-');
 
