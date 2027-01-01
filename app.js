@@ -2867,20 +2867,6 @@
           </div>
         </div>
 
-        <div class="form-group">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
-            <label class="form-label" style="margin:0">${typeLabel}項目</label>
-            <button type="button" class="card-hint" id="f-qcat" style="color:var(--primary);font-weight:700">＋ 自訂項目</button>
-          </div>
-          <div class="cat-picker-grid">
-            ${cats.map((c) => `
-              <button type="button" class="cat-pick-btn ${draft.categoryId === c.id ? 'active' : ''}" data-cat="${esc(c.id)}">
-                <span class="cat-pick-emoji">${c.icon}</span>
-                <span class="cat-pick-name">${esc(c.name)}</span>
-              </button>`).join('')}
-          </div>
-        </div>
-
         ${draft.type !== 'income' ? `
           <div class="form-group">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
@@ -2894,6 +2880,20 @@
               ${state.creditCards.map((c) => `<button type="button" class="select-pill ${draft.paymentMethod === 'card' && draft.cardId === c.id ? 'active' : ''}" data-cp="${esc(c.id)}">💳 ${esc(c.name)}</button>`).join('')}
             </div>
           </div>` : ''}
+
+        <div class="form-group">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
+            <label class="form-label" style="margin:0">${typeLabel}項目</label>
+            <button type="button" class="card-hint" id="f-qcat" style="color:var(--primary);font-weight:700">＋ 自訂項目</button>
+          </div>
+          <div class="cat-picker-grid ${cats.length > 12 ? 'compact' : ''}">
+            ${cats.map((c) => `
+              <button type="button" class="cat-pick-btn ${draft.categoryId === c.id ? 'active' : ''}" data-cat="${esc(c.id)}">
+                <span class="cat-pick-emoji">${c.icon}</span>
+                <span class="cat-pick-name">${esc(c.name)}</span>
+              </button>`).join('')}
+          </div>
+        </div>
 
         ${draft.nature === 'fixed' && !editTx ? `
           <div class="card" style="padding:12px;background:var(--bg);margin-bottom:11px">
