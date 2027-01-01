@@ -351,9 +351,11 @@
         excludeAmortized: true
       };
     }
-    const multiFamilyIcons = new Set(['👨‍👩‍👧', '👨‍👩‍👦', '👨‍👩‍👧‍👦', '👨‍👩‍👦‍👦']);
+    const multiFamilyIcons = new Set(['👨‍👩‍👧', '👨‍👩‍👦', '👨‍👩‍👧‍👦', '👨‍👩‍👦‍👦', '👪', '👩‍👩‍👦', '👨‍👨‍👦']);
     for (const c of st.expenseCategories) {
-      if (c && multiFamilyIcons.has(c.icon)) c.icon = '🧑';
+      if (c && (multiFamilyIcons.has(c.icon) || (c.id === 'exp_family' && typeof c.icon === 'string' && c.icon.includes('\u200d')))) {
+        c.icon = '🧑';
+      }
     }
     if (!st.cycleStartDay) st.cycleStartDay = 1;
     for (const r of st.recurringRules) {
@@ -371,7 +373,11 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.transactions)) return normalizeState(parsed);
+        if (parsed && Array.isArray(parsed.transactions)) {
+          const norm = normalizeState(parsed);
+          saveStateObj(norm);
+          return norm;
+        }
       }
       ['yap_sou_la_demo_v3', 'yap_sou_la_demo_v2', 'yap_sou_la_preview_v3'].forEach((k) => {
         localStorage.removeItem(k);
@@ -2204,6 +2210,10 @@
         <div class="settings-row">
           <div class="settings-row-main"><div class="settings-row-title">🔐 貼上私人匯入碼</div><div class="settings-row-sub">貼上專屬匯入碼（YAP1:...）即時將資料導入本機，無需上載伺服器</div></div>
           <button class="btn btn-sm btn-secondary" id="st-paste-import" type="button">貼上匯入</button>
+        </div>
+        <div class="settings-row">
+          <div class="settings-row-main"><div class="settings-row-title">App 版本（${APP_VERSION}）</div><div class="settings-row-sub">檢查並立即更新至最新版介面（唔會影響任何記帳資料）</div></div>
+          <button class="btn btn-sm btn-secondary" id="st-force-update" type="button">🔄 立即更新</button>
         </div>
         <div class="settings-row">
           <div class="settings-row-main"><div class="settings-row-title">清空試玩資料 / 重載示範</div><div class="settings-row-sub">準備好正式記帳時，按「清空」即可由零開始</div></div>
