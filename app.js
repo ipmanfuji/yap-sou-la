@@ -14,7 +14,7 @@
 
   const EMOJI_PRESETS = [
     '🍜','☕','🚇','🏠','🧻','🛍️','🎬','📱','🛡️','🧾','💊','✈️','📦','🎮',
-    '📈','🏛️','💼','📊','💎','💰','🎁','⚡','🏦','💳','🚗','🍽️','🏋️','✨'
+    '📈','🏛️','💼','📊','💎','💰','🎁','⚡','🏦','💳','🚗','🍽️','🏋️','🧑','✨'
   ];
 
   const COLOR_PRESETS = [
@@ -350,6 +350,10 @@
         excludeFixed: true,
         excludeAmortized: true
       };
+    }
+    const multiFamilyIcons = new Set(['👨‍👩‍👧', '👨‍👩‍👦', '👨‍👩‍👧‍👦', '👨‍👩‍👦‍👦']);
+    for (const c of st.expenseCategories) {
+      if (c && multiFamilyIcons.has(c.icon)) c.icon = '🧑';
     }
     if (!st.cycleStartDay) st.cycleStartDay = 1;
     for (const r of st.recurringRules) {
